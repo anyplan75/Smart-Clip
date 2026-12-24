@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { NasPathSettings } from "@/components/NasPathSettings";
+import { YoutubeCookieSettings } from "@/components/YoutubeCookieSettings";
 import { NativeBridge } from "@/components/NativeBridge";
 import { ServerSettings } from "@/components/ServerSettings";
 import { Stage2Panel } from "@/components/Stage2Panel";
@@ -306,6 +307,8 @@ export default function HomePage() {
             .catch(() => undefined);
         }}
       />
+
+      <YoutubeCookieSettings />
 
       <div className="flex flex-wrap gap-2">
         <button

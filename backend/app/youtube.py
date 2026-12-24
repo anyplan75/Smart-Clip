@@ -11,6 +11,7 @@ from typing import Any
 from yt_dlp import YoutubeDL
 
 from .config import settings
+from .cookie_settings import resolved_cookie_choice
 
 
 def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]]]:
@@ -69,27 +70,52 @@ def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]]]:
 
 
 def ydl_base_opts() -> dict[str, Any]:
-    """유튜브 요청 사이에 2~5초를 쉬고, 쿠키 경로가 있으면 붙입니다. 쿠키 내용은 다루지 않습니다."""
+    """유튜브 요청 사이에 3~6초를 쉬고, 쿠키 설정이 있으면 붙입니다. 쿠키 내용은 다루지 않습니다."""
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
-        "sleep_interval": 2,
-        "max_sleep_interval": 5,
-        "sleep_interval_requests": 2,
+        "sleep_interval": 3,
+        "max_sleep_interval": 6,
+        "sleep_interval_requests": 3,
     }
-    cookie = cookie_file()
-    if cookie:
-        opts["cookiefile"] = str(cookie)
+    opts.update(cookie_ydl_opts())
     return opts
 
 
+def cookie_ydl_opts() -> dict[str, Any]:
+    chosen = resolved_cookie_choice()
+    if chosen["mode"] == "off":
+        return {}
+    if chosen["mode"] == "file":
+        cookie = cookie_file()
+        return {"cookiefile": str(cookie)} if cookie else {}
+    if chosen["mode"] in {"chrome", "safari"}:
+        browser = chosen.get("browser") or chosen["mode"]
+        return {"cookiesfrombrowser": (browser,)}
+    return {}
+
+
+def cookie_cli_args() -> list[str]:
+    chosen = resolved_cookie_choice()
+    if chosen["mode"] == "off":
+        return []
+    if chosen["mode"] == "file":
+        cookie = cookie_file()
+        return ["--cookies", str(cookie)] if cookie else []
+    if chosen["mode"] in {"chrome", "safari"}:
+        browser = chosen.get("browser") or chosen["mode"]
+        return ["--cookies-from-browser", browser]
+    return []
+
+
 def cookie_file() -> Path | None:
-    raw = (settings.yt_cookies_path or "").strip()
-    if not raw:
+    chosen = resolved_cookie_choice()
+    raw = (chosen.get("file_path") or "").strip()
+    if chosen["mode"] != "file" or not raw:
         return None
     path = Path(raw).expanduser()
     if not path.is_file():
-        raise RuntimeError("유튜브 쿠키 파일(YT_COOKIES_PATH)을 찾지 못했습니다. 경로만 확인해 주세요.")
+        raise RuntimeError("유튜브 쿠키 파일을 찾지 못했습니다. 경로만 확인해 주세요.")
     return path
 
 
@@ -104,6 +130,9 @@ def _extract(url: str, download: bool, opts: dict | None = None) -> dict | None:
     )
     if opts:
         ydl_opts.update(opts)
+    if not download:
+        # 쿠키를 쓴 뒤 받을 형식이 없어도 제목·길이 같은 정보는 읽습니다.
+        ydl_opts["ignore_no_formats_error"] = True
     with YoutubeDL(ydl_opts) as ydl:
         return ydl.extract_info(url, download=download)
 
@@ -134,6 +163,7 @@ def download_captions(url: str, dest_dir: Path) -> list[dict[str, Any]]:
             "subtitlesformat": "vtt",
             "outtmpl": outtmpl,
             "noplaylist": True,
+            "ignore_no_formats_error": True,
         }
     )
     with YoutubeDL(opts) as ydl:
@@ -270,15 +300,13 @@ def download_section(url: str, start: float, end: float, dest: Path) -> Path:
         "--merge-output-format",
         "mp4",
         "--sleep-interval",
-        "2",
+        "3",
         "--max-sleep-interval",
-        "5",
+        "6",
         "-o",
         str(dest),
     ]
-    cookie = cookie_file()
-    if cookie:
-        cmd.extend(["--cookies", str(cookie)])
+    cmd.extend(cookie_cli_args())
     cmd.append(url)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:

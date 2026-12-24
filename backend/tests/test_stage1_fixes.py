@@ -12,20 +12,28 @@ def test_concurrency_is_limited_to_two():
 
 
 def test_ydl_opts_sleep_and_optional_cookies(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("app.cookie_settings.override_file", lambda: tmp_path / "missing.json")
+    monkeypatch.delenv("YT_COOKIES_FILE", raising=False)
+    monkeypatch.delenv("YT_COOKIES_PATH", raising=False)
+    monkeypatch.delenv("YT_COOKIES_BROWSER", raising=False)
+    monkeypatch.setattr(settings, "yt_cookies_file", "")
+    monkeypatch.setattr(settings, "yt_cookies_path", "")
+    monkeypatch.setattr(settings, "yt_cookies_browser", "")
     opts = ydl_base_opts()
-    assert opts["sleep_interval"] == 2
-    assert opts["max_sleep_interval"] == 5
-    assert "cookiefile" not in opts
+    assert opts["sleep_interval"] == 3
+    assert opts["max_sleep_interval"] == 6
+    assert opts["cookiesfrombrowser"] == ("chrome",)
 
     cookie = tmp_path / "cookies.txt"
     cookie.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
-    monkeypatch.setattr(settings, "yt_cookies_path", str(cookie))
+    monkeypatch.setenv("YT_COOKIES_FILE", str(cookie))
     assert cookie_file() == cookie
     assert ydl_base_opts()["cookiefile"] == str(cookie)
 
 
-def test_missing_cookie_file_is_korean(monkeypatch):
-    monkeypatch.setattr(settings, "yt_cookies_path", "/tmp/smartclip-missing-cookies.txt")
+def test_missing_cookie_file_is_korean(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr("app.cookie_settings.override_file", lambda: tmp_path / "missing.json")
+    monkeypatch.setenv("YT_COOKIES_FILE", "/tmp/smartclip-missing-cookies.txt")
     try:
         cookie_file()
     except RuntimeError as exc:

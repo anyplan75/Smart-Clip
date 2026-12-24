@@ -41,6 +41,8 @@ class Settings:
     max_veo_photos: int = min(20, _int("MAX_VEO_PHOTOS", 5))
     whisper_model: str = os.getenv("WHISPER_MODEL", "small").strip() or "small"
     yt_cookies_path: str = os.getenv("YT_COOKIES_PATH", "").strip()
+    yt_cookies_file: str = os.getenv("YT_COOKIES_FILE", "").strip()
+    yt_cookies_browser: str = os.getenv("YT_COOKIES_BROWSER", "").strip()
     public_server_url: str = os.getenv("PUBLIC_SERVER_URL", "").strip()
     data_dir: Path = Path(os.getenv("DATA_DIR", str(ROOT / "data"))).expanduser()
 

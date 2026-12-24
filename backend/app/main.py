@@ -20,6 +20,7 @@ from .hardware import detect_hardware
 from .keys import gemini_ready
 from .nas import nas_status, system_status
 from .nas_library import list_nas_folders, resolve_source_folder, scan_folder
+from .cookie_settings import cookie_status, save_cookie_settings
 from .nas_path import (
     DEFAULT_ENTERED_PATH,
     FOLDER_RULE,
@@ -113,6 +114,12 @@ class ScanBody(BaseModel):
 
 class NasPathBody(BaseModel):
     path: str = ""
+
+
+class YoutubeCookieBody(BaseModel):
+    mode: str = "chrome"
+    file_path: str = ""
+    browser: str = "chrome"
 
 
 class EditBody(BaseModel):
@@ -295,6 +302,19 @@ def get_nas_path() -> dict:
         "error": status.get("error"),
         "folder_rule": FOLDER_RULE,
     }
+
+
+@app.get("/api/youtube/cookies")
+def get_youtube_cookies() -> dict:
+    return cookie_status()
+
+
+@app.post("/api/youtube/cookies")
+def set_youtube_cookies(body: YoutubeCookieBody) -> dict:
+    try:
+        return save_cookie_settings(body.mode, body.file_path, body.browser)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/nas/path")
