@@ -26,9 +26,21 @@ def _int(name: str, default: int) -> int:
 class Settings:
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    openai_api_key: str = os.getenv("OPENAI_API_KEY", "").strip()
+    openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini"
+    anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip() or "claude-sonnet-4-5"
+    lyria_model: str = os.getenv("LYRIA_MODEL", "lyria-4").strip() or "lyria-4"
+    veo_model: str = os.getenv("VEO_MODEL", "veo-3.0-generate-preview").strip() or "veo-3.0-generate-preview"
     nas_output_path: str = os.getenv("NAS_OUTPUT_PATH", "").strip()
-    worker_concurrency: int = min(4, _int("WORKER_CONCURRENCY", 2))
+    nas_bgm_path: str = os.getenv("NAS_BGM_PATH", "").strip()
+    nas_sfx_path: str = os.getenv("NAS_SFX_PATH", "").strip()
+    nas_overlay_path: str = os.getenv("NAS_OVERLAY_PATH", "").strip()
+    mac_nas_mount_path: str = os.getenv("MAC_NAS_MOUNT_PATH", "").strip()
+    worker_concurrency: int = min(4, _int("MAX_CONCURRENT_JOBS", _int("WORKER_CONCURRENCY", 2)))
+    max_veo_photos: int = min(20, _int("MAX_VEO_PHOTOS", 5))
     whisper_model: str = os.getenv("WHISPER_MODEL", "base").strip() or "base"
+    public_server_url: str = os.getenv("PUBLIC_SERVER_URL", "").strip()
     data_dir: Path = Path(os.getenv("DATA_DIR", str(ROOT / "data"))).expanduser()
 
     @property
@@ -43,6 +55,10 @@ class Settings:
     def thumb_dir(self) -> Path:
         return self.data_dir / "thumbs"
 
+    @property
+    def upload_dir(self) -> Path:
+        return self.data_dir / "uploads"
+
 
 settings = Settings()
 
@@ -51,3 +67,4 @@ def ensure_data_dirs() -> None:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     settings.tmp_dir.mkdir(parents=True, exist_ok=True)
     settings.thumb_dir.mkdir(parents=True, exist_ok=True)
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { NativeBridge } from "@/components/NativeBridge";
 import { ServerSettings } from "@/components/ServerSettings";
+import { Stage2Panel } from "@/components/Stage2Panel";
 import { UrlDropZone } from "@/components/UrlDropZone";
 import {
   api,
@@ -50,6 +51,8 @@ export default function HomePage() {
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [serverUrl, setServerUrlState] = useState("");
+  const [stage, setStage] = useState<1 | 2>(1);
+  const [editFolder, setEditFolder] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -292,6 +295,27 @@ export default function HomePage() {
         }}
       />
 
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setStage(1)}
+          className={`rounded-lg px-3 py-2 ${stage === 1 ? "bg-[var(--accent)] text-black" : "bg-[#243154]"}`}
+        >
+          1단계 구간 모으기
+        </button>
+        <button
+          type="button"
+          onClick={() => setStage(2)}
+          className={`rounded-lg px-3 py-2 ${stage === 2 ? "bg-[var(--accent)] text-black" : "bg-[#243154]"}`}
+        >
+          2단계 자동편집
+        </button>
+      </div>
+
+      {stage === 2 ? <Stage2Panel initialFolder={editFolder} onError={setError} /> : null}
+
+      {stage === 1 ? (
+        <>
       <UrlDropZone value={urls} onChange={setUrls} onError={setError} />
       <p className="text-sm text-slate-400">찾은 주소 {parsedCount}개 (겹치는 주소는 하나만 남깁니다)</p>
 
@@ -454,6 +478,18 @@ export default function HomePage() {
                 ))}
               </div>
             ) : null}
+            {job.status === "done" && job.output_dir ? (
+              <button
+                type="button"
+                className="rounded-lg bg-[var(--accent)] px-3 py-2 text-black"
+                onClick={() => {
+                  setEditFolder(job.output_dir || "");
+                  setStage(2);
+                }}
+              >
+                이 폴더로 바로 자동편집 시작
+              </button>
+            ) : null}
           </div>
         )}
       </section>
@@ -532,6 +568,8 @@ export default function HomePage() {
           </div>
         )}
       </section>
+        </>
+      ) : null}
     </main>
   );
 }

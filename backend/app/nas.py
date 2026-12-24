@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 
 from .config import settings
+from .keys import anthropic_ready, gemini_ready, openai_ready
 
 
 def nas_status() -> dict:
@@ -65,23 +66,20 @@ def require_nas() -> Path:
     return Path(settings.nas_output_path)
 
 
-def gemini_ready() -> dict:
-    if not settings.gemini_api_key:
-        return {
-            "configured": False,
-            "error": "제미나이 열쇠(GEMINI_API_KEY)가 없습니다. .env 파일에 열쇠를 넣은 뒤 다시 시작해 주세요.",
-        }
-    return {"configured": True, "error": None}
-
-
 def system_status() -> dict:
     nas = nas_status()
     gemini = gemini_ready()
+    openai = openai_ready()
+    anthropic = anthropic_ready()
     errors = [msg for msg in (nas.get("error"), gemini.get("error")) if msg]
     return {
         "ready": not errors,
         "nas": nas,
         "gemini": {"configured": gemini["configured"], "error": gemini["error"]},
+        "openai": {"configured": openai["configured"], "error": openai["error"]},
+        "anthropic": {"configured": anthropic["configured"], "error": anthropic["error"]},
         "errors": errors,
         "concurrency": settings.worker_concurrency,
+        "max_veo_photos": settings.max_veo_photos,
+        "public_server_url": settings.public_server_url or None,
     }

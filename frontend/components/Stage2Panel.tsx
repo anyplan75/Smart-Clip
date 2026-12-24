@@ -1,0 +1,410 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { registerPlugin } from "@capacitor/core";
+import {
+  api,
+  apiUpload,
+  apiUrl,
+  canUseDesktopDrop,
+  EditJob,
+  FolderScan,
+  isNativeApp,
+  NasFolder,
+} from "@/lib/api";
+
+const FilePick = registerPlugin<{
+  pickMedia: () => Promise<{ files: { name: string; data: string; mime: string }[] }>;
+}>("FilePick");
+
+type Props = {
+  initialFolder?: string;
+  onError: (message: string) => void;
+};
+
+const PHOTO_MODES = [
+  { id: "kenburns", label: "스마트 카메라 무빙 (빠름)" },
+  { id: "parallax", label: "2.5D 패럴랙스 (추천)" },
+  { id: "veo", label: "Veo 시네마틱" },
+  { id: "mix", label: "스마트 혼합 (추천)" },
+];
+
+export function Stage2Panel({ initialFolder, onError }: Props) {
+  const [folders, setFolders] = useState<NasFolder[]>([]);
+  const [folder, setFolder] = useState(initialFolder || "");
+  const [scan, setScan] = useState<FolderScan | null>(null);
+  const [desktopDrop, setDesktopDrop] = useState(false);
+  const [native, setNative] = useState(false);
+  const [referenceUrl, setReferenceUrl] = useState("");
+  const [referencePath, setReferencePath] = useState("");
+  const [photoMode, setPhotoMode] = useState("mix");
+  const [mismatch, setMismatch] = useState("blur");
+  const [filmGrain, setFilmGrain] = useState(false);
+  const [lightLeak, setLightLeak] = useState(false);
+  const [length, setLength] = useState("60");
+  const [customLength, setCustomLength] = useState("");
+  const [ratio, setRatio] = useState("16:9");
+  const [quality, setQuality] = useState("FHD");
+  const [fps, setFps] = useState("30");
+  const [reframe, setReframe] = useState(true);
+  const [speedRamp, setSpeedRamp] = useState(false);
+  const [transition, setTransition] = useState("cut");
+  const [motion, setMotion] = useState("opening");
+  const [typography, setTypography] = useState("cinematic");
+  const [ducking, setDucking] = useState(true);
+  const [sfx, setSfx] = useState(true);
+  const [bgmMode, setBgmMode] = useState("nas");
+  const [job, setJob] = useState<EditJob | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setDesktopDrop(canUseDesktopDrop());
+    setNative(isNativeApp());
+  }, []);
+
+  useEffect(() => {
+    if (initialFolder) setFolder(initialFolder);
+  }, [initialFolder]);
+
+  useEffect(() => {
+    api<{ folders: NasFolder[] }>("/api/nas/folders")
+      .then((data) => {
+        setFolders(data.folders);
+        if (!folder && data.folders[0]) setFolder(data.folders[0].path);
+      })
+      .catch((err) => onError(err instanceof Error ? err.message : "NAS 폴더를 불러오지 못했습니다."));
+    // 처음 한 번만 폴더 목록을 받습니다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!folder) return;
+    api<FolderScan>("/api/nas/scan", { method: "POST", body: JSON.stringify({ folder }) })
+      .then(setScan)
+      .catch((err) => onError(err instanceof Error ? err.message : "폴더를 세지 못했습니다."));
+  }, [folder, onError]);
+
+  useEffect(() => {
+    if (!job?.id) return;
+    const source = new EventSource(apiUrl(`/api/stage2/jobs/${job.id}/events`));
+    source.onmessage = (event) => setJob(JSON.parse(event.data) as EditJob);
+    source.onerror = () => source.close();
+    return () => source.close();
+  }, [job?.id]);
+
+  const hasPhotos = Boolean(scan?.has_photos);
+  const lengthValue = customLength.trim() || length;
+
+  async function uploadLocal(file: File) {
+    const saved = await apiUpload<{ path: string }>("/api/stage2/upload", file);
+    return saved.path;
+  }
+
+  async function onDropReference(event: React.DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const file = event.dataTransfer.files[0];
+    if (!file) return;
+    try {
+      setReferencePath(await uploadLocal(file));
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "레퍼런스 파일을 올리지 못했습니다.");
+    }
+  }
+
+  async function pickNative(kind: "reference" | "photo") {
+    try {
+      const result = await FilePick.pickMedia();
+      const first = result.files?.[0];
+      if (!first) return;
+      const binary = Uint8Array.from(atob(first.data), (c) => c.charCodeAt(0));
+      const file = new File([binary], first.name, { type: first.mime || "application/octet-stream" });
+      const path = await uploadLocal(file);
+      if (kind === "reference") setReferencePath(path);
+    } catch {
+      onError("파일을 고르지 못했습니다. 다시 골라 주세요.");
+    }
+  }
+
+  async function startEdit() {
+    onError("");
+    if (!folder) {
+      onError("편집할 NAS 폴더를 골라 주세요.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = await api<{ job: EditJob }>("/api/stage2/jobs", {
+        method: "POST",
+        body: JSON.stringify({
+          folder,
+          reference_url: referenceUrl,
+          reference_path: referencePath,
+          photo_mode: photoMode,
+          mismatch,
+          film_grain: filmGrain,
+          light_leak: lightLeak,
+          length: lengthValue,
+          ratio,
+          quality,
+          fps,
+          reframe,
+          speed_ramp: speedRamp,
+          transition,
+          motion,
+          typography,
+          ducking,
+          sfx,
+          bgm_mode: bgmMode,
+        }),
+      });
+      setJob(data.job);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "자동편집을 시작하지 못했습니다.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const scanText = useMemo(() => {
+    if (!scan) return "폴더를 고르면 영상과 사진 개수를 셉니다.";
+    const kind =
+      scan.kind === "mixed" ? "혼합" : scan.kind === "photos" ? "사진" : scan.kind === "videos" ? "영상" : "비어 있음";
+    return `${kind} 폴더 · 영상 ${scan.video_count}개 · 사진 ${scan.photo_count}개` + (scan.skipped_clips ? ` · 1단계 클립 ${scan.skipped_clips}개는 빼 두었습니다` : "");
+  }, [scan]);
+
+  return (
+    <div className="flex flex-col gap-4">
+      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
+        <h2 className="mb-2 text-lg font-semibold">NAS 폴더</h2>
+        <p className="mb-3 text-sm text-slate-300">편집할 폴더를 고르면 영상과 사진 개수를 셉니다. 1단계에서 만든 클립은 다시 세지 않습니다.</p>
+        <select value={folder} onChange={(e) => setFolder(e.target.value)} className="w-full rounded-lg bg-[#0d1426] px-3 py-2">
+          <option value="">폴더를 고르세요</option>
+          {folders.map((item) => (
+            <option key={item.path} value={item.path}>
+              {item.name} (영상 {item.video_count} · 사진 {item.photo_count})
+            </option>
+          ))}
+        </select>
+        <p className="mt-2 text-sm text-slate-300">{scanText}</p>
+      </section>
+
+      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
+        <h2 className="mb-2 text-lg font-semibold">레퍼런스 스타일</h2>
+        <p className="mb-3 text-sm text-slate-300">원하는 편집 느낌의 영상 주소나 파일을 넣으면 컷 호흡과 분위기를 읽습니다.</p>
+        <input
+          value={referenceUrl}
+          onChange={(e) => setReferenceUrl(e.target.value)}
+          placeholder="유튜브 주소"
+          className="mb-3 w-full rounded-lg bg-[#0d1426] px-3 py-2"
+        />
+        {desktopDrop ? (
+          <div
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={onDropReference}
+            className="rounded-xl border-2 border-dashed border-[var(--line)] p-4 text-sm text-slate-300"
+          >
+            여기로 레퍼런스 MP4/MOV 파일을 끌어다 놓으세요.
+            {referencePath ? <p className="mt-2">고른 파일: {referencePath.split("/").pop()}</p> : null}
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            <label className="relative cursor-pointer rounded-lg bg-[#243154] px-3 py-2 text-sm">
+              레퍼런스 파일 고르기
+              <input
+                type="file"
+                accept=".mp4,.mov,video/mp4,video/quicktime"
+                className="absolute inset-0 cursor-pointer opacity-0"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) setReferencePath(await uploadLocal(file));
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            {native ? (
+              <button type="button" className="rounded-lg bg-[#243154] px-3 py-2 text-sm" onClick={() => pickNative("reference")}>
+                앱에서 파일 고르기
+              </button>
+            ) : null}
+            {referencePath ? <p className="text-sm text-slate-300">고른 파일: {referencePath.split("/").pop()}</p> : null}
+          </div>
+        )}
+      </section>
+
+      {hasPhotos ? (
+        <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
+          <h2 className="mb-2 text-lg font-semibold">사진 영상화</h2>
+          <p className="mb-3 text-sm text-slate-300">이 폴더에 사진이 있어 사진 영상화 옵션을 켰습니다.</p>
+          <div className="mb-3 flex flex-wrap gap-2">
+            {PHOTO_MODES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPhotoMode(item.id)}
+                className={`rounded-lg px-3 py-2 text-sm ${photoMode === item.id ? "bg-[var(--accent)] text-black" : "bg-[#243154]"}`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <label className="mb-2 block text-sm">
+            비율이 다를 때
+            <select value={mismatch} onChange={(e) => setMismatch(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="blur">배경 흐리게</option>
+              <option value="collage">2~3장 콜라주</option>
+              <option value="crop">피사체 중심 자르기</option>
+            </select>
+          </label>
+          <label className="mb-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={filmGrain} onChange={(e) => setFilmGrain(e.target.checked)} />
+            필름 그레인
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={lightLeak} onChange={(e) => setLightLeak(e.target.checked)} />
+            라이트 리크
+          </label>
+        </section>
+      ) : (
+        <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
+          <h2 className="mb-2 text-lg font-semibold">사진 영상화</h2>
+          <p className="text-sm text-slate-300">이 폴더에는 사진이 없어 사진 영상화 옵션을 숨겼습니다.</p>
+        </section>
+      )}
+
+      <section className="grid gap-4 md:grid-cols-2">
+        <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
+          <h2 className="mb-3 text-lg font-semibold">출력</h2>
+          <label className="mb-2 block text-sm">
+            길이
+            <select value={length} onChange={(e) => setLength(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="30">30초</option>
+              <option value="60">60초</option>
+              <option value="90">90초</option>
+              <option value="180">3분</option>
+              <option value="music">음악 길이</option>
+            </select>
+          </label>
+          <label className="mb-2 block text-sm">
+            직접 길이(초, 비우면 위 선택)
+            <input value={customLength} onChange={(e) => setCustomLength(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2" />
+          </label>
+          <label className="mb-2 block text-sm">
+            화면 비율
+            <select value={ratio} onChange={(e) => setRatio(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="16:9">16:9</option>
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+            </select>
+          </label>
+          <label className="mb-2 block text-sm">
+            화질
+            <select value={quality} onChange={(e) => setQuality(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="FHD">FHD</option>
+              <option value="4K">4K</option>
+            </select>
+          </label>
+          <label className="block text-sm">
+            초당 프레임
+            <select value={fps} onChange={(e) => setFps(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="23.976">23.976</option>
+              <option value="29.97">29.97</option>
+              <option value="30">30</option>
+              <option value="60">60</option>
+            </select>
+          </label>
+        </div>
+        <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
+          <h2 className="mb-3 text-lg font-semibold">효과와 소리</h2>
+          <label className="mb-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={reframe} onChange={(e) => setReframe(e.target.checked)} />
+            스마트 리프레임
+          </label>
+          <label className="mb-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={speedRamp} onChange={(e) => setSpeedRamp(e.target.checked)} />
+            스피드 램프
+          </label>
+          <label className="mb-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={ducking} onChange={(e) => setDucking(e.target.checked)} />
+            말할 때 배경음악 줄이기
+          </label>
+          <label className="mb-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={sfx} onChange={(e) => setSfx(e.target.checked)} />
+            효과음 넣기
+          </label>
+          <label className="mb-2 block text-sm">
+            전환
+            <select value={transition} onChange={(e) => setTransition(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="cut">컷</option>
+              <option value="dissolve">디졸브</option>
+            </select>
+          </label>
+          <label className="mb-2 block text-sm">
+            모션그래픽
+            <select value={motion} onChange={(e) => setMotion(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="opening">오프닝</option>
+              <option value="divider">구분선</option>
+              <option value="lower">하단 바</option>
+              <option value="ending">엔딩</option>
+            </select>
+          </label>
+          <label className="mb-2 block text-sm">
+            자막 스타일
+            <select value={typography} onChange={(e) => setTypography(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="minimal">미니멀</option>
+              <option value="dynamic">다이나믹</option>
+              <option value="cinematic">시네마틱</option>
+            </select>
+          </label>
+          <label className="block text-sm">
+            배경음악
+            <select value={bgmMode} onChange={(e) => setBgmMode(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
+              <option value="nas">NAS 폴더에서 고르기</option>
+              <option value="generate">Lyria로 만들기</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <button
+        type="button"
+        disabled={busy}
+        onClick={startEdit}
+        className="rounded-xl bg-[var(--accent)] px-4 py-3 text-lg font-semibold text-black disabled:opacity-60"
+      >
+        {busy ? "처리 중..." : "자동편집 시작"}
+      </button>
+
+      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
+        <h2 className="mb-2 text-lg font-semibold">자동편집 진행</h2>
+        {!job ? (
+          <p className="text-sm text-slate-300">아직 자동편집을 시작하지 않았습니다.</p>
+        ) : (
+          <div className="space-y-2 text-sm">
+            <p>상태: {job.status}</p>
+            <p>{job.message}</p>
+            <div className="h-2 overflow-hidden rounded-full bg-[#0d1426]">
+              <div className="h-full bg-[var(--accent)]" style={{ width: `${job.progress?.percent || 0}%` }} />
+            </div>
+            {job.bgm?.length ? (
+              <ul className="list-disc pl-5">
+                {job.bgm.map((item) => (
+                  <li key={item.id}>
+                    {item.title} {item.selected ? "(고름)" : ""}
+                    <audio className="mt-1 w-full" controls src={item.path} />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {job.errors?.length ? (
+              <div className="text-[var(--danger)]">
+                {job.errors.map((item, idx) => (
+                  <p key={idx}>{item.message}</p>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -10,4 +10,7 @@ opencv-python-headless==4.10.0.84
 faster-whisper==1.1.1
 httpx==0.28.1
 Pillow==11.1.0
+lxml==5.3.0
+numpy==2.2.1
+librosa==0.10.2.post1
 pytest==8.3.4

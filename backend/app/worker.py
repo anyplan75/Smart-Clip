@@ -15,7 +15,8 @@ from .config import settings
 from .extract import extract_range
 from .filenames import clip_filename, default_folder_name, sanitize_name
 from .gemini import ask_segments
-from .nas import gemini_ready, require_nas
+from .keys import gemini_ready
+from .nas import require_nas
 from .scenes import detect_scenes, extract_frames, grab_thumb, scene_marks
 from .segments import refine_segments
 from .transcribe import transcribe_audio

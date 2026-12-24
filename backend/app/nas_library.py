@@ -1,0 +1,125 @@
+# Copyright (c) 2026 Smart-Clip. All Rights Reserved.
+"""NAS 폴더 안의 영상·사진 개수를 셉니다. 1단계 클립 파일은 빼 둡니다."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .config import settings
+from .nas import require_nas
+
+VIDEO_EXT = {".mp4", ".mov", ".m4v"}
+PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".raw", ".dng", ".cr2", ".nef", ".arw"}
+CLIP_NAME = re.compile(r"^\d{2}_\[점수\d+\]_")
+SKIP_DIRS = {"_generated_clips", "_generated_bgm", ".git"}
+
+
+def _safe_under(root: Path, target: Path) -> Path:
+    resolved = target.expanduser().resolve()
+    root_resolved = root.expanduser().resolve()
+    if resolved != root_resolved and root_resolved not in resolved.parents:
+        raise RuntimeError("NAS 저장 폴더 밖의 경로는 열 수 없습니다.")
+    return resolved
+
+
+def media_kind(path: Path) -> str | None:
+    ext = path.suffix.lower()
+    if ext in VIDEO_EXT:
+        return "video"
+    if ext in PHOTO_EXT:
+        return "photo"
+    return None
+
+
+def is_stage1_clip(path: Path) -> bool:
+    return bool(CLIP_NAME.match(path.name))
+
+
+def scan_folder(folder: Path, include_clips: bool = False) -> dict:
+    videos: list[str] = []
+    photos: list[str] = []
+    skipped_clips = 0
+    if not folder.exists() or not folder.is_dir():
+        raise RuntimeError("고른 폴더를 찾지 못했습니다. NAS 연결과 경로를 확인해 주세요.")
+    for item in sorted(folder.iterdir()):
+        if item.name.startswith("."):
+            continue
+        if item.is_dir():
+            continue
+        kind = media_kind(item)
+        if not kind:
+            continue
+        if kind == "video" and is_stage1_clip(item) and not include_clips:
+            skipped_clips += 1
+            continue
+        if kind == "video":
+            videos.append(str(item))
+        else:
+            photos.append(str(item))
+    if videos and photos:
+        mix = "mixed"
+    elif photos:
+        mix = "photos"
+    elif videos:
+        mix = "videos"
+    else:
+        mix = "empty"
+    return {
+        "path": str(folder),
+        "kind": mix,
+        "video_count": len(videos),
+        "photo_count": len(photos),
+        "skipped_clips": skipped_clips,
+        "videos": videos,
+        "photos": photos,
+        "has_photos": bool(photos),
+    }
+
+
+def list_nas_folders() -> dict:
+    root = require_nas()
+    folders = []
+    root_scan = scan_folder(root)
+    folders.append(
+        {
+            "name": root.name or "NAS",
+            "path": str(root),
+            "video_count": root_scan["video_count"],
+            "photo_count": root_scan["photo_count"],
+            "kind": root_scan["kind"],
+        }
+    )
+    for item in sorted(root.iterdir()):
+        if not item.is_dir() or item.name.startswith(".") or item.name in SKIP_DIRS:
+            continue
+        scan = scan_folder(item)
+        folders.append(
+            {
+                "name": item.name,
+                "path": str(item),
+                "video_count": scan["video_count"],
+                "photo_count": scan["photo_count"],
+                "kind": scan["kind"],
+            }
+        )
+    return {"root": str(root), "folders": folders}
+
+
+def resolve_source_folder(raw: str) -> Path:
+    root = require_nas()
+    if not raw:
+        raise RuntimeError("편집할 NAS 폴더를 골라 주세요.")
+    return _safe_under(root, Path(raw))
+
+
+def resolve_upload_path(raw: str) -> Path:
+    return _safe_under(settings.upload_dir, Path(raw))
+
+
+def to_mac_path(path: str) -> str:
+    nas = settings.nas_output_path.rstrip("/")
+    mount = settings.mac_nas_mount_path.rstrip("/")
+    if nas and mount and path.startswith(nas):
+        return mount + path[len(nas) :]
+    return path

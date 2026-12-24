@@ -11,7 +11,41 @@ export type SystemStatus = {
   ready: boolean;
   nas: NasStatus;
   gemini: { configured: boolean; error: string | null };
+  openai?: { configured: boolean; error: string | null };
+  anthropic?: { configured: boolean; error: string | null };
   errors: string[];
+  max_veo_photos?: number;
+  public_server_url?: string | null;
+};
+
+export type FolderScan = {
+  path: string;
+  kind: string;
+  video_count: number;
+  photo_count: number;
+  skipped_clips: number;
+  has_photos: boolean;
+};
+
+export type NasFolder = {
+  name: string;
+  path: string;
+  video_count: number;
+  photo_count: number;
+  kind: string;
+};
+
+export type EditJob = {
+  id: string;
+  status: string;
+  source_folder: string | null;
+  output_dir: string | null;
+  message: string | null;
+  scan: FolderScan;
+  settings: Record<string, unknown>;
+  errors: { message: string }[];
+  progress: { percent: number; message: string; stage: string } | null;
+  bgm: { id: string; path: string; title: string; selected: number }[];
 };
 
 export type Preset = {
@@ -128,6 +162,14 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
   });
+  if (!res.ok) throw new Error(await readError(res));
+  return res.json() as Promise<T>;
+}
+
+export async function apiUpload<T>(path: string, file: File): Promise<T> {
+  const body = new FormData();
+  body.append("file", file);
+  const res = await fetch(apiUrl(path), { method: "POST", body });
   if (!res.ok) throw new Error(await readError(res));
   return res.json() as Promise<T>;
 }

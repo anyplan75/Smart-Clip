@@ -50,12 +50,13 @@ docker compose up --build
 
 ## 꼭 지킬 것
 
-- 비밀 값은 코드에 넣지 않습니다. 이름은 `GEMINI_API_KEY`, `NAS_OUTPUT_PATH`, `NAS_HOST_PATH` 입니다.
+- 비밀 값은 코드에 넣지 않습니다. 이름은 `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NAS_OUTPUT_PATH`, `NAS_HOST_PATH` 입니다.
 - 분석·제미나이 질문 문구·저장 규칙은 `backend/` 에만 둡니다. `frontend/` 는 화면만 담당합니다.
 - 자료 이름 앞에는 `[Smart-Clip]_` 를 붙입니다.
 - `node_modules/`·`.next/`·`data/`·`.env` 는 커밋하지 않습니다.
 - 전역 앱 보호·서버 분리·배포 보안은 `.cursor/rules/app-protection.mdc`(Grok Build Master Rules)를 절대 규칙으로 따른다.
 - `GEMINI_API_KEY` 또는 NAS 경로가 없으면 가짜 성공을 보여 주지 말고 한국어 오류를 보여 줍니다.
+- 2단계는 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`도 필요합니다. 없으면 한국어 오류를 보여 줍니다.
 
 ## 작업 방식
 

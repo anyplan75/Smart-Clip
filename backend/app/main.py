@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -16,7 +16,11 @@ from pydantic import BaseModel, Field
 from . import db
 from .auth import check_access
 from .config import ensure_data_dirs, settings
-from .nas import gemini_ready, nas_status, system_status
+from .hardware import detect_hardware
+from .keys import gemini_ready
+from .nas import nas_status, system_status
+from .nas_library import list_nas_folders, resolve_source_folder, scan_folder
+from .stage2_worker import start_stage2_worker
 from .urls import extract_youtube_urls
 from .worker import save_selected, start_worker
 
@@ -41,6 +45,7 @@ def on_startup() -> None:
     ensure_data_dirs()
     db.init_db()
     start_worker()
+    start_stage2_worker()
 
 
 class ParseBody(BaseModel):
@@ -90,6 +95,42 @@ class CandidatePatch(BaseModel):
 
 class SaveBody(BaseModel):
     ids: list[str] = Field(default_factory=list)
+
+
+class ScanBody(BaseModel):
+    folder: str = ""
+
+
+class EditBody(BaseModel):
+    folder: str = ""
+    reference_url: str = ""
+    reference_path: str = ""
+    photo_mode: str = "kenburns"
+    mismatch: str = "blur"
+    film_grain: bool = False
+    light_leak: bool = False
+    length: str = "60"
+    ratio: str = "16:9"
+    quality: str = "FHD"
+    fps: str = "30"
+    reframe: bool = True
+    speed_ramp: bool = False
+    transition: str = "cut"
+    motion: str = "opening"
+    typography: str = "cinematic"
+    color_marker: bool = True
+    ducking: bool = True
+    sfx: bool = True
+    bgm_mode: str = "nas"
+    bgm_path: str = ""
+    require_bgm: bool = False
+    preset_name: str = ""
+
+
+class BlueprintBody(BaseModel):
+    name: str
+    source: str = ""
+    blueprint: dict = Field(default_factory=dict)
 
 
 @app.get("/api/health")
@@ -220,6 +261,105 @@ def save_job(job_id: str, body: SaveBody) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
+
+
+@app.get("/api/hardware")
+def hardware() -> dict:
+    return detect_hardware()
+
+
+@app.get("/api/nas/folders")
+def nas_folders() -> dict:
+    try:
+        return list_nas_folders()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/nas/scan")
+def nas_scan(body: ScanBody) -> dict:
+    try:
+        folder = resolve_source_folder(body.folder)
+        return scan_folder(folder)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/stage2/upload")
+async def stage2_upload(file: UploadFile = File(...)) -> dict:
+    ensure_data_dirs()
+    safe = Path(file.filename or "upload.bin").name
+    dest = settings.upload_dir / safe
+    dest.write_bytes(await file.read())
+    return {"path": str(dest), "name": safe}
+
+
+@app.get("/api/stage2/blueprints")
+def blueprints() -> dict:
+    return {"blueprints": db.list_blueprints()}
+
+
+@app.post("/api/stage2/blueprints")
+def save_blueprint(body: BlueprintBody) -> dict:
+    return {"blueprint": db.save_blueprint(body.name, body.source, body.blueprint)}
+
+
+@app.post("/api/stage2/jobs")
+def create_edit_job(body: EditBody) -> dict:
+    try:
+        folder = resolve_source_folder(body.folder)
+        scan = scan_folder(folder)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    job_id = db.create_edit_job(str(folder), body.model_dump(), scan)
+    return {"job_id": job_id, "job": db.edit_snapshot(job_id)}
+
+
+@app.get("/api/stage2/jobs")
+def edit_jobs() -> dict:
+    items = []
+    for job in db.list_edit_jobs(20):
+        snap = db.edit_snapshot(job["id"])
+        if snap:
+            items.append(snap)
+    return {"jobs": items}
+
+
+@app.get("/api/stage2/jobs/{job_id}")
+def edit_job_detail(job_id: str) -> dict:
+    snap = db.edit_snapshot(job_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="자동편집 작업을 찾지 못했습니다.")
+    return snap
+
+
+@app.get("/api/stage2/jobs/{job_id}/events")
+async def edit_job_events(job_id: str):
+    if not db.get_edit_job(job_id):
+        raise HTTPException(status_code=404, detail="자동편집 작업을 찾지 못했습니다.")
+
+    async def gen():
+        last = ""
+        while True:
+            snap = db.edit_snapshot(job_id)
+            payload = json.dumps(snap, ensure_ascii=False)
+            if payload != last:
+                yield f"data: {payload}\n\n"
+                last = payload
+            if snap and snap.get("status") in {"done", "failed"}:
+                yield f"data: {payload}\n\n"
+                break
+            await asyncio.sleep(1)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.post("/api/stage2/jobs/{job_id}/bgm/{bgm_id}")
+def choose_bgm(job_id: str, bgm_id: str) -> dict:
+    if not db.get_edit_job(job_id):
+        raise HTTPException(status_code=404, detail="자동편집 작업을 찾지 못했습니다.")
+    db.select_bgm(job_id, bgm_id)
+    return {"job": db.edit_snapshot(job_id)}
 
 
 @app.get("/api/thumbs/{name}")

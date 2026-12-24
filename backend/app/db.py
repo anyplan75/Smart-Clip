@@ -20,6 +20,10 @@ CANDIDATES = '"[Smart-Clip]_candidates"'
 PRESETS = '"[Smart-Clip]_presets"'
 ERRORS = '"[Smart-Clip]_errors"'
 PROGRESS = '"[Smart-Clip]_progress"'
+EDIT_JOBS = '"[Smart-Clip]_edit_jobs"'
+BLUEPRINTS = '"[Smart-Clip]_style_blueprints"'
+PROJECTS = '"[Smart-Clip]_projects"'
+BGM = '"[Smart-Clip]_bgm_candidates"'
 
 
 def _now() -> str:
@@ -110,6 +114,39 @@ def init_db() -> None:
                     stage TEXT NOT NULL,
                     percent INTEGER NOT NULL DEFAULT 0,
                     message TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {EDIT_JOBS} (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    source_folder TEXT,
+                    output_dir TEXT,
+                    settings_json TEXT NOT NULL,
+                    scan_json TEXT,
+                    message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {BLUEPRINTS} (
+                    id TEXT PRIMARY KEY,
+                    name TEXT,
+                    source TEXT,
+                    blueprint_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {PROJECTS} (
+                    id TEXT PRIMARY KEY,
+                    edit_job_id TEXT,
+                    folder TEXT,
+                    summary TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {BGM} (
+                    id TEXT PRIMARY KEY,
+                    edit_job_id TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    title TEXT,
+                    selected INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
                 """
@@ -424,4 +461,161 @@ def job_snapshot(job_id: str) -> dict[str, Any] | None:
     job["candidates"] = list_candidates(job_id)
     job["errors"] = list_errors(job_id)
     job["progress"] = latest_progress(job_id)
+    return job
+
+
+def create_edit_job(source_folder: str, settings_obj: dict[str, Any], scan: dict[str, Any] | None = None) -> str:
+    job_id = str(uuid.uuid4())
+    now = _now()
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"""INSERT INTO {EDIT_JOBS}
+                    (id, status, source_folder, output_dir, settings_json, scan_json, message, created_at, updated_at)
+                    VALUES (?, 'queued', ?, NULL, ?, ?, '자동편집 대기열에 넣었습니다.', ?, ?)""",
+                (
+                    job_id,
+                    source_folder,
+                    json.dumps(settings_obj, ensure_ascii=False),
+                    json.dumps(scan or {}, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    add_progress(job_id, None, "queued", 0, "자동편집 대기열에 넣었습니다.")
+    return job_id
+
+
+def update_edit_job(job_id: str, **fields: Any) -> None:
+    if not fields:
+        return
+    fields["updated_at"] = _now()
+    keys = ", ".join(f"{k}=?" for k in fields)
+    values = list(fields.values()) + [job_id]
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {EDIT_JOBS} SET {keys} WHERE id=?", values)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_edit_job(job_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            return _row(conn.execute(f"SELECT * FROM {EDIT_JOBS} WHERE id=?", (job_id,)).fetchone())
+        finally:
+            conn.close()
+
+
+def list_edit_jobs(limit: int = 20) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(f"SELECT * FROM {EDIT_JOBS} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def save_blueprint(name: str, source: str, blueprint: dict[str, Any]) -> dict[str, Any]:
+    item_id = str(uuid.uuid4())
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"INSERT INTO {BLUEPRINTS} (id, name, source, blueprint_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                (item_id, name, source, json.dumps(blueprint, ensure_ascii=False), _now()),
+            )
+            conn.commit()
+            row = conn.execute(f"SELECT * FROM {BLUEPRINTS} WHERE id=?", (item_id,)).fetchone()
+            data = dict(row)
+            data["blueprint"] = json.loads(data.pop("blueprint_json"))
+            return data
+        finally:
+            conn.close()
+
+
+def list_blueprints() -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(f"SELECT * FROM {BLUEPRINTS} ORDER BY created_at DESC").fetchall()
+            items = []
+            for row in rows:
+                data = dict(row)
+                data["blueprint"] = json.loads(data.pop("blueprint_json"))
+                items.append(data)
+            return items
+        finally:
+            conn.close()
+
+
+def add_bgm_candidate(edit_job_id: str, path: str, title: str) -> str:
+    item_id = str(uuid.uuid4())
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"INSERT INTO {BGM} (id, edit_job_id, path, title, selected, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                (item_id, edit_job_id, path, title, _now()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return item_id
+
+
+def list_bgm(edit_job_id: str) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM {BGM} WHERE edit_job_id=? ORDER BY created_at ASC",
+                (edit_job_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def select_bgm(edit_job_id: str, bgm_id: str) -> None:
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {BGM} SET selected=0 WHERE edit_job_id=?", (edit_job_id,))
+            conn.execute(f"UPDATE {BGM} SET selected=1 WHERE id=? AND edit_job_id=?", (bgm_id, edit_job_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def add_project(edit_job_id: str, folder: str, summary: str) -> None:
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"INSERT INTO {PROJECTS} (id, edit_job_id, folder, summary, created_at) VALUES (?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), edit_job_id, folder, summary, _now()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def edit_snapshot(job_id: str) -> dict[str, Any] | None:
+    job = get_edit_job(job_id)
+    if not job:
+        return None
+    job["settings"] = json.loads(job.pop("settings_json") or "{}")
+    job["scan"] = json.loads(job.pop("scan_json") or "{}")
+    job["errors"] = list_errors(job_id)
+    job["progress"] = latest_progress(job_id)
+    job["bgm"] = list_bgm(job_id)
     return job
