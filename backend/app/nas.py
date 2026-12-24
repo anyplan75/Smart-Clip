@@ -31,7 +31,7 @@ def nas_status() -> dict:
             "writable": False,
             "free_bytes": None,
             "path": path,
-            "error": "NAS 폴더에 연결하지 못했습니다. 경로가 맞는지, 디스크가 연결됐는지 확인해 주세요.",
+            "error": "NAS 폴더에 연결하지 못했습니다. 맥에서 NAS가 연결됐는지, Tailscale로 NAS에 닿는지 확인해 주세요.",
         }
     probe = folder / ".smartclip_write_test"
     try:

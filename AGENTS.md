@@ -29,6 +29,15 @@ npm run dev
 
 화면: `http://127.0.0.1:3000`
 
+아이폰·아이패드 앱:
+
+```bash
+npm install
+npm run build:ios
+```
+
+앱 안의 서버 주소는 사용자가 Tailscale 이름이나 100.x 주소로 넣습니다. 폰에서 Tailscale을 켜야 맥 서버에 닿습니다. 아이폰·아이패드에서는 끌어다 놓기를 보여 주지 않습니다.
+
 도커:
 
 ```bash

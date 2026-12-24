@@ -1,17 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { NativeBridge } from "@/components/NativeBridge";
+import { ServerSettings } from "@/components/ServerSettings";
 import { UrlDropZone } from "@/components/UrlDropZone";
 import {
   api,
+  apiUrl,
   Candidate,
   formatBytes,
   formatTime,
+  getServerUrl,
+  isNativeApp,
   Job,
   Preset,
   SystemStatus,
 } from "@/lib/api";
-import { extractYoutubeUrls } from "@/lib/urls";
+import { extractYoutubeUrls, NO_YOUTUBE_ERROR } from "@/lib/urls";
 
 const MODES = [
   { id: "speech", label: "말 중심" },
@@ -44,6 +49,7 @@ export default function HomePage() {
   const [job, setJob] = useState<Job | null>(null);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [serverUrl, setServerUrlState] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -55,12 +61,20 @@ export default function HomePage() {
       } catch {
         if (!cancelled) {
           setStatus(null);
-          setError("서버에 연결하지 못했습니다. 백엔드가 켜져 있는지 확인해 주세요.");
+          setError("서버에 연결하지 못했습니다. Tailscale이 켜져 있는지, 서버 주소가 맞는지 확인해 주세요.");
         }
       }
     }
 
     async function loadFirst() {
+      const saved = getServerUrl();
+      if (!cancelled) setServerUrlState(saved);
+      if (isNativeApp() && !saved) {
+        if (!cancelled) {
+          setError("먼저 서버 주소를 저장해 주세요. 폰에서 Tailscale을 켠 뒤 Tailscale 이름이나 100.x 주소를 넣습니다.");
+        }
+        return;
+      }
       await loadStatus();
       try {
         const presetData = await api<{ presets: Preset[] }>("/api/presets");
@@ -77,19 +91,22 @@ export default function HomePage() {
     }
 
     loadFirst();
-    const timer = setInterval(loadStatus, 8000);
+    const timer = setInterval(() => {
+      if (isNativeApp() && !getServerUrl()) return;
+      loadStatus();
+    }, 8000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, []);
+  }, [serverUrl]);
 
   useEffect(() => {
     if (!job?.id) return;
     if (["done", "failed", "review"].includes(job.status) && job.status !== "review") {
       /* review 는 사용자가 고를 때까지 유지 */
     }
-    const source = new EventSource(`/api/jobs/${job.id}/events`);
+    const source = new EventSource(apiUrl(`/api/jobs/${job.id}/events`));
     source.onmessage = (event) => {
       const next = JSON.parse(event.data) as Job;
       setJob(next);
@@ -229,6 +246,17 @@ export default function HomePage() {
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-5 pb-16">
+      <NativeBridge
+        onText={(text) => {
+          const found = extractYoutubeUrls(text);
+          if (!found.length) {
+            setError(NO_YOUTUBE_ERROR);
+            return;
+          }
+          setError("");
+          setUrls(found.join("\n"));
+        }}
+      />
       <header className="flex flex-col gap-3 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold">Smart-Clip</h1>
@@ -256,6 +284,13 @@ export default function HomePage() {
       {error ? (
         <div className="rounded-xl border border-[var(--danger)] bg-[#2a1520] p-3 text-sm text-[var(--danger)]">{error}</div>
       ) : null}
+
+      <ServerSettings
+        onSaved={(url) => {
+          setServerUrlState(url);
+          setError("");
+        }}
+      />
 
       <UrlDropZone value={urls} onChange={setUrls} onError={setError} />
       <p className="text-sm text-slate-400">찾은 주소 {parsedCount}개 (겹치는 주소는 하나만 남깁니다)</p>
@@ -440,7 +475,7 @@ export default function HomePage() {
               const duration = Math.max(0, cand.end_sec - cand.start_sec);
               const thumb =
                 cand.thumb_name && cand.thumb_name.includes(".")
-                  ? `/api/thumbs/${cand.thumb_name}`
+                  ? apiUrl(`/api/thumbs/${cand.thumb_name}`)
                   : cand.youtube_id
                     ? `https://i.ytimg.com/vi/${cand.youtube_id}/hqdefault.jpg`
                     : "";

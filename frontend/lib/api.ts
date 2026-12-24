@@ -54,6 +54,64 @@ export type Job = {
   progress: { percent: number; message: string; stage: string } | null;
 };
 
+export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
+
+export function isNativeApp(): boolean {
+  if (typeof window === "undefined") return false;
+  const cap = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  const protocol = window.location.protocol;
+  if (protocol === "capacitor:" || protocol === "ionic:") return true;
+  // 웹은 3000번에서 /api 중계를 쓰고, 앱 안의 화면은 서버 주소가 필요합니다.
+  return window.location.port !== "3000";
+}
+
+/** 아이폰·아이패드에서는 끌어다 놓기를 쓰지 않습니다. */
+export function isIosLike(): boolean {
+  if (typeof window === "undefined") return false;
+  if (isNativeApp()) return true;
+  const ua = navigator.userAgent || "";
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  // 아이패드는 데스크톱 맥처럼 보이기도 해서 터치 여부도 봅니다.
+  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+}
+
+/** 끌어다 놓기는 컴퓨터 웹 화면에서만 씁니다. */
+export function canUseDesktopDrop(): boolean {
+  if (typeof window === "undefined") return false;
+  if (isIosLike()) return false;
+  return window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+}
+
+export function getServerUrl(): string {
+  if (typeof window === "undefined") return "";
+  return (localStorage.getItem(SERVER_URL_KEY) || "").replace(/\/$/, "");
+}
+
+export function setServerUrl(url: string) {
+  localStorage.setItem(SERVER_URL_KEY, url.trim().replace(/\/$/, ""));
+}
+
+/** Tailscale 이름, 100.x 주소, 또는 전체 주소를 서버 주소로 바꿉니다. */
+export function normalizeServerUrl(raw: string): string {
+  let text = raw.trim().replace(/\/$/, "");
+  if (!text) return "";
+  if (!/^https?:\/\//i.test(text)) text = `http://${text}`;
+  try {
+    const url = new URL(text);
+    if (!url.port) url.port = "8000";
+    return url.origin;
+  } catch {
+    return "";
+  }
+}
+
+export function apiUrl(path: string): string {
+  const base = getServerUrl();
+  if (base) return `${base}${path}`;
+  return path;
+}
+
 async function readError(res: Response): Promise<string> {
   try {
     const data = await res.json();
@@ -66,7 +124,7 @@ async function readError(res: Response): Promise<string> {
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
   });

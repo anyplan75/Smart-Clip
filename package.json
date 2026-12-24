@@ -1,0 +1,13 @@
+{
+  "name": "smart-clip",
+  "private": true,
+  "scripts": {
+    "build:ios": "zsh scripts/build-ios-web.sh"
+  },
+  "dependencies": {
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/cli": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/ios": "^9.2.1"
+  }
+}
