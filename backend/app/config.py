@@ -37,9 +37,10 @@ class Settings:
     nas_sfx_path: str = os.getenv("NAS_SFX_PATH", "").strip()
     nas_overlay_path: str = os.getenv("NAS_OVERLAY_PATH", "").strip()
     mac_nas_mount_path: str = os.getenv("MAC_NAS_MOUNT_PATH", "").strip()
-    worker_concurrency: int = min(4, _int("MAX_CONCURRENT_JOBS", _int("WORKER_CONCURRENCY", 2)))
+    worker_concurrency: int = min(2, _int("MAX_CONCURRENT_JOBS", _int("WORKER_CONCURRENCY", 2)))
     max_veo_photos: int = min(20, _int("MAX_VEO_PHOTOS", 5))
-    whisper_model: str = os.getenv("WHISPER_MODEL", "base").strip() or "base"
+    whisper_model: str = os.getenv("WHISPER_MODEL", "small").strip() or "small"
+    yt_cookies_path: str = os.getenv("YT_COOKIES_PATH", "").strip()
     public_server_url: str = os.getenv("PUBLIC_SERVER_URL", "").strip()
     data_dir: Path = Path(os.getenv("DATA_DIR", str(ROOT / "data"))).expanduser()
 

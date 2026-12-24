@@ -7,10 +7,9 @@ import json
 import re
 from typing import Any
 
-import httpx
-
 from .config import settings
 from .keys import anthropic_ready, gemini_ready, openai_ready
+from .sdk_clients import anthropic_client, gemini_client, openai_client
 
 
 def _json_from_text(text: str) -> dict[str, Any]:
@@ -28,22 +27,18 @@ def ask_openai(system: str, user: str) -> dict[str, Any]:
     ready = openai_ready()
     if not ready["configured"]:
         raise RuntimeError(ready["error"])
-    response = httpx.post(
-        "https://api.openai.com/v1/chat/completions",
-        headers={"Authorization": f"Bearer {settings.openai_api_key}"},
-        json={
-            "model": settings.openai_model,
-            "temperature": 0.4,
-            "messages": [
+    try:
+        response = openai_client().chat.completions.create(
+            model=settings.openai_model,
+            temperature=0.4,
+            messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-        },
-        timeout=90,
-    )
-    if response.status_code >= 400:
-        raise RuntimeError("OpenAI에 물어보지 못했습니다. 열쇠와 사용량을 확인해 주세요.")
-    text = response.json()["choices"][0]["message"]["content"]
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("OpenAI에 물어보지 못했습니다. 열쇠와 사용량을 확인해 주세요.") from exc
+    text = response.choices[0].message.content or ""
     return _json_from_text(text)
 
 
@@ -51,45 +46,28 @@ def ask_anthropic(system: str, user: str) -> str:
     ready = anthropic_ready()
     if not ready["configured"]:
         raise RuntimeError(ready["error"])
-    response = httpx.post(
-        "https://api.anthropic.com/v1/messages",
-        headers={
-            "x-api-key": settings.anthropic_api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
-        json={
-            "model": settings.anthropic_model,
-            "max_tokens": 4000,
-            "system": system,
-            "messages": [{"role": "user", "content": user}],
-        },
-        timeout=90,
-    )
-    if response.status_code >= 400:
-        raise RuntimeError("Anthropic에 물어보지 못했습니다. 열쇠와 사용량을 확인해 주세요.")
-    parts = response.json().get("content") or []
-    return "".join(part.get("text") or "" for part in parts)
+    try:
+        response = anthropic_client().messages.create(
+            model=settings.anthropic_model,
+            max_tokens=4000,
+            system=system,
+            messages=[{"role": "user", "content": user}],
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("Anthropic에 물어보지 못했습니다. 열쇠와 사용량을 확인해 주세요.") from exc
+    parts = response.content or []
+    return "".join(getattr(part, "text", "") or "" for part in parts)
 
 
 def ask_gemini_json(prompt: str) -> dict[str, Any]:
     ready = gemini_ready()
     if not ready["configured"]:
         raise RuntimeError(ready["error"])
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{settings.gemini_model}:generateContent?key={settings.gemini_api_key}"
-    )
-    response = httpx.post(
-        url,
-        json={"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
-        timeout=90,
-    )
-    if response.status_code >= 400:
-        raise RuntimeError("제미나이에 물어보지 못했습니다. 열쇠와 사용량을 확인해 주세요.")
-    data = response.json()
-    text = ""
-    for cand in data.get("candidates") or []:
-        for part in ((cand.get("content") or {}).get("parts") or []):
-            text += part.get("text") or ""
-    return _json_from_text(text or "{}")
+    try:
+        response = gemini_client().models.generate_content(
+            model=settings.gemini_model,
+            contents=prompt,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("제미나이에 물어보지 못했습니다. 열쇠와 사용량을 확인해 주세요.") from exc
+    return _json_from_text((response.text or "").strip() or "{}")

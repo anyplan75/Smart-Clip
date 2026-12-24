@@ -43,7 +43,13 @@ def test_fcpxml_writes_relative_names(tmp_path: Path):
     assert str(tmp_path) not in text
 
 
-def test_stage2_missing_keys_are_korean():
-    errors = stage2_key_errors({"has_photos": True, "bgm_mode": "generate", "photo_mode": "mix"})
+def test_stage2_missing_keys_are_korean(monkeypatch):
+    from app import keys
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(settings, "openai_api_key", "")
+    monkeypatch.setattr(settings, "anthropic_api_key", "")
+    errors = keys.stage2_key_errors({"has_photos": True, "bgm_mode": "generate", "photo_mode": "mix"})
     assert errors
     assert any("열쇠" in item for item in errors)

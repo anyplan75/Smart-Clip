@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import random
 import shutil
 import threading
 import time
@@ -127,6 +128,8 @@ def _process_video(job_id: str, video_row_id: str) -> None:
     db.update_video(video_row_id, attempts=attempts, status="running")
     work = settings.tmp_dir / job_id / video_row_id
     work.mkdir(parents=True, exist_ok=True)
+    # 영상마다 요청이 몰리지 않게 2~5초를 쉽니다.
+    time.sleep(random.uniform(2, 5))
     try:
         _analyze_one(job_id, video, settings_obj, work)
         db.update_video(video_row_id, status="analyzed", error=None)

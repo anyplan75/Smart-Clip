@@ -10,6 +10,8 @@ from typing import Any
 
 from yt_dlp import YoutubeDL
 
+from .config import settings
+
 
 def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]]]:
     videos: list[dict[str, Any]] = []
@@ -66,14 +68,40 @@ def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]]]:
     return title, videos
 
 
-def _extract(url: str, download: bool, opts: dict | None = None) -> dict | None:
-    ydl_opts = {
+def ydl_base_opts() -> dict[str, Any]:
+    """유튜브 요청 사이에 2~5초를 쉬고, 쿠키 경로가 있으면 붙입니다. 쿠키 내용은 다루지 않습니다."""
+    opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
-        "skip_download": not download,
-        "extract_flat": "in_playlist" if not download else False,
-        "noplaylist": False,
+        "sleep_interval": 2,
+        "max_sleep_interval": 5,
+        "sleep_interval_requests": 2,
     }
+    cookie = cookie_file()
+    if cookie:
+        opts["cookiefile"] = str(cookie)
+    return opts
+
+
+def cookie_file() -> Path | None:
+    raw = (settings.yt_cookies_path or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_file():
+        raise RuntimeError("유튜브 쿠키 파일(YT_COOKIES_PATH)을 찾지 못했습니다. 경로만 확인해 주세요.")
+    return path
+
+
+def _extract(url: str, download: bool, opts: dict | None = None) -> dict | None:
+    ydl_opts = ydl_base_opts()
+    ydl_opts.update(
+        {
+            "skip_download": not download,
+            "extract_flat": "in_playlist" if not download else False,
+            "noplaylist": False,
+        }
+    )
     if opts:
         ydl_opts.update(opts)
     with YoutubeDL(ydl_opts) as ydl:
@@ -96,17 +124,18 @@ def fetch_metadata(url: str) -> dict[str, Any]:
 def download_captions(url: str, dest_dir: Path) -> list[dict[str, Any]]:
     dest_dir.mkdir(parents=True, exist_ok=True)
     outtmpl = str(dest_dir / "caption")
-    opts = {
-        "skip_download": True,
-        "writesubtitles": True,
-        "writeautomaticsub": True,
-        "subtitleslangs": ["ko", "ko-KR", "en", "en-US"],
-        "subtitlesformat": "vtt",
-        "outtmpl": outtmpl,
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-    }
+    opts = ydl_base_opts()
+    opts.update(
+        {
+            "skip_download": True,
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "subtitleslangs": ["ko", "ko-KR", "en", "en-US"],
+            "subtitlesformat": "vtt",
+            "outtmpl": outtmpl,
+            "noplaylist": True,
+        }
+    )
     with YoutubeDL(opts) as ydl:
         ydl.download([url])
     cues: list[dict[str, Any]] = []
@@ -184,14 +213,15 @@ def _strip_tags(text: str) -> str:
 
 def download_temp_preview(url: str, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    opts = {
-        "format": "bv*[height<=480][height>=360]+ba/b[height<=480]/best[height<=480]/best",
-        "outtmpl": str(dest),
-        "merge_output_format": "mp4",
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-    }
+    opts = ydl_base_opts()
+    opts.update(
+        {
+            "format": "bv*[height<=480][height>=360]+ba/b[height<=480]/best[height<=480]/best",
+            "outtmpl": str(dest),
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+        }
+    )
     with YoutubeDL(opts) as ydl:
         ydl.download([url])
     found = _find_media(dest)
@@ -202,14 +232,15 @@ def download_temp_preview(url: str, dest: Path) -> Path:
 
 def download_audio(url: str, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    opts = {
-        "format": "bestaudio/best",
-        "outtmpl": str(dest),
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "wav"}],
-    }
+    opts = ydl_base_opts()
+    opts.update(
+        {
+            "format": "bestaudio/best",
+            "outtmpl": str(dest),
+            "noplaylist": True,
+            "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "wav"}],
+        }
+    )
     with YoutubeDL(opts) as ydl:
         ydl.download([url])
     wav = dest.with_suffix(".wav")
@@ -238,10 +269,17 @@ def download_section(url: str, start: float, end: float, dest: Path) -> Path:
         "--force-keyframes-at-cuts",
         "--merge-output-format",
         "mp4",
+        "--sleep-interval",
+        "2",
+        "--max-sleep-interval",
+        "5",
         "-o",
         str(dest),
-        url,
     ]
+    cookie = cookie_file()
+    if cookie:
+        cmd.extend(["--cookies", str(cookie)])
+    cmd.append(url)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError("구간 영상을 받지 못했습니다. 주소와 네트워크를 확인해 주세요.")

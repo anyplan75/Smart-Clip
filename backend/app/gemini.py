@@ -3,15 +3,15 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 from pathlib import Path
 from typing import Any
 
-import httpx
+from google.genai import types
 
 from .config import settings
+from .sdk_clients import gemini_client
 
 SYSTEM_RULES = """당신은 영상에서 핵심 구간만 고르는 편집 도우미입니다.
 반드시 JSON만 답하세요. 설명 문장을 JSON 밖에 쓰지 마세요.
@@ -26,48 +26,29 @@ SYSTEM_RULES = """당신은 영상에서 핵심 구간만 고르는 편집 도�
 """
 
 
-def _endpoint() -> str:
+def ask_segments(mode: str, criteria: str, duration: float, caption_text: str, scenes: list[tuple[float, float]], frames: list[Path]) -> list[dict[str, Any]]:
     if not settings.gemini_api_key:
         raise RuntimeError("제미나이 열쇠(GEMINI_API_KEY)가 없습니다. .env 파일에 열쇠를 넣어 주세요.")
-    return (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{settings.gemini_model}:generateContent?key={settings.gemini_api_key}"
-    )
-
-
-def ask_segments(mode: str, criteria: str, duration: float, caption_text: str, scenes: list[tuple[float, float]], frames: list[Path]) -> list[dict[str, Any]]:
     scene_text = "\n".join(f"{a:.2f}-{b:.2f}" for a, b in scenes[:80]) or "(장면 목록 없음)"
     user = (
         f"모드: {mode}\n영상 길이(초): {duration:.2f}\n사용자 기준:\n{criteria or '핵심만 골라 주세요.'}\n\n"
         f"자막/받아쓰기:\n{caption_text or '(말 정보 없음)'}\n\n장면 구간:\n{scene_text}\n"
     )
-    parts: list[dict[str, Any]] = [{"text": SYSTEM_RULES + "\n\n" + user}]
+    contents: list[Any] = [SYSTEM_RULES + "\n\n" + user]
     for frame in frames[:12]:
         if not frame.exists():
             continue
-        data = base64.b64encode(frame.read_bytes()).decode("ascii")
-        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": data}})
-    payload = {
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
-    }
-    with httpx.Client(timeout=120) as client:
-        response = client.post(_endpoint(), json=payload)
-    if response.status_code >= 400:
-        raise RuntimeError("제미나이 분석에 실패했습니다. 열쇠와 사용량을 확인해 주세요.")
-    body = response.json()
-    text = _collect_text(body)
+        contents.append(types.Part.from_bytes(data=frame.read_bytes(), mime_type="image/jpeg"))
+    try:
+        response = gemini_client().models.generate_content(
+            model=settings.gemini_model,
+            contents=contents,
+            config=types.GenerateContentConfig(temperature=0.2, response_mime_type="application/json"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("제미나이 분석에 실패했습니다. 열쇠와 사용량을 확인해 주세요.") from exc
+    text = (response.text or "").strip()
     return _parse_segments(text, duration)
-
-
-def _collect_text(body: dict) -> str:
-    chunks: list[str] = []
-    for cand in body.get("candidates") or []:
-        content = cand.get("content") or {}
-        for part in content.get("parts") or []:
-            if part.get("text"):
-                chunks.append(part["text"])
-    return "\n".join(chunks).strip()
 
 
 def _parse_segments(text: str, duration: float) -> list[dict[str, Any]]:

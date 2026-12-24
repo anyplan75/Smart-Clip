@@ -7,9 +7,13 @@ pydantic==2.10.4
 yt-dlp==2026.12.12
 scenedetect==0.6.5
 opencv-python-headless==4.10.0.84
-faster-whisper==1.1.1
+faster-whisper==1.2.1
+mlx-whisper==0.4.3; sys_platform == "darwin" and platform_machine == "arm64"
 requests==2.32.3
 httpx==0.28.1
+google-genai==3.12.0
+openai==3.76.1
+anthropic==2.25.0
 Pillow==11.1.0
 lxml==5.3.0
 numpy==2.2.1
