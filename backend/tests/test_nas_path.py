@@ -22,7 +22,12 @@ def test_parse_tailscale_and_local_paths():
 
 
 def test_unmounted_volume_is_not_treated_as_ready():
+    import os
+
     info = resolve_nas_path("/Volumes/video/Smart Clip")
+    if os.path.ismount("/Volumes/video"):
+        assert info["parent_ready"] is True
+        return
     assert info["parent_ready"] is False
     assert "연결" in (info["error"] or "")
 

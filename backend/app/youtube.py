@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -224,8 +225,11 @@ def download_section(url: str, start: float, end: float, dest: Path) -> Path:
     """확인된 구간만 최고 화질로 받습니다. 전체 최고화질 파일은 받지 않습니다."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     section = f"*{_hms(start)}-{_hms(end)}"
+    # 서버가 쓰는 파이썬 안의 yt-dlp를 씁니다. PATH의 예전 명령을 쓰지 않습니다.
     cmd = [
-        "yt-dlp",
+        sys.executable,
+        "-m",
+        "yt_dlp",
         "--no-playlist",
         "-f",
         "bv*+ba/b",

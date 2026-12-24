@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
+import uuid
 from pathlib import Path
 
 from .config import settings
@@ -48,10 +50,8 @@ def nas_status() -> dict:
     except OSError:
         base["error"] = "NAS 폴더에 연결하지 못했습니다. 맥에서 NAS가 연결됐는지, Tailscale로 NAS에 닿는지 확인해 주세요."
         return base
-    probe = folder / ".smartclip_write_test"
     try:
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink(missing_ok=True)
+        _probe_writable(folder)
         usage = shutil.disk_usage(folder)
         base.update(
             {
@@ -68,6 +68,30 @@ def nas_status() -> dict:
         base["connected"] = folder.exists()
         base["error"] = "NAS 폴더에 글을 쓸 수 없습니다. 권한과 연결 상태를 확인해 주세요."
         return base
+
+
+def _probe_writable(folder: Path) -> None:
+    """폴더에 실제로 쓸 수 있는지만 확인합니다. SMB에서는 지울 때 파일이 잠깐 바쁠 수 있습니다."""
+    probe = folder / f".smartclip_write_test_{uuid.uuid4().hex}"
+    probe.write_text("ok", encoding="utf-8")
+    if probe.read_text(encoding="utf-8") != "ok":
+        raise OSError("NAS 쓰기 확인 파일을 다시 읽지 못했습니다.")
+    # 쓰기가 됐으면 폴더는 쓸 수 있습니다. 확인 파일을 못 지워도 권한 오류로 보지 않습니다.
+    _cleanup_probe(probe)
+    leftover = folder / ".smartclip_write_test"
+    if leftover.exists():
+        _cleanup_probe(leftover)
+
+
+def _cleanup_probe(probe: Path) -> None:
+    for delay in (0.0, 0.05, 0.2):
+        if delay:
+            time.sleep(delay)
+        try:
+            probe.unlink(missing_ok=True)
+            return
+        except OSError:
+            continue
 
 
 def require_nas() -> Path:

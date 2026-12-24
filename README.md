@@ -7,7 +7,7 @@
 
 ## 준비물
 
-- 파이썬 3.12, Node.js, FFmpeg, yt-dlp
+- 파이썬 3.12, Node.js, FFmpeg. yt-dlp는 백엔드 설치 때 `backend/requirements.txt` 버전으로 같이 들어갑니다.
 - 제미나이(Gemini) API 열쇠
 - 글을 쓸 수 있는 NAS 폴더
 
