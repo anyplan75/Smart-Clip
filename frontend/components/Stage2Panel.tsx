@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { registerPlugin } from "@capacitor/core";
+import { DirectionFields, EDIT_DIRECTION_FIELDS } from "@/components/DirectionFields";
+import { HelpTip } from "@/components/HelpTip";
 import {
   api,
   apiUpload,
@@ -11,6 +13,7 @@ import {
   FolderScan,
   isNativeApp,
   NasFolder,
+  Preset,
 } from "@/lib/api";
 
 const FilePick = registerPlugin<{
@@ -54,6 +57,16 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
   const [ducking, setDucking] = useState(true);
   const [sfx, setSfx] = useState(true);
   const [bgmMode, setBgmMode] = useState("nas");
+  const [editKeep, setEditKeep] = useState("");
+  const [editAvoid, setEditAvoid] = useState("");
+  const [editMood, setEditMood] = useState("");
+  const [editPeople, setEditPeople] = useState("");
+  const [editScenes, setEditScenes] = useState("");
+  const [editLength, setEditLength] = useState("");
+  const [editStyle, setEditStyle] = useState("");
+  const [presets, setPresets] = useState<Preset[]>([]);
+  const [presetName, setPresetName] = useState("");
+  const [presetId, setPresetId] = useState<string | null>(null);
   const [job, setJob] = useState<EditJob | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -73,6 +86,9 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
         if (!folder && data.folders[0]) setFolder(data.folders[0].path);
       })
       .catch((err) => onError(err instanceof Error ? err.message : "NAS 폴더를 불러오지 못했습니다."));
+    api<{ presets: Preset[] }>("/api/presets")
+      .then((data) => setPresets(data.presets))
+      .catch(() => undefined);
     // 처음 한 번만 폴더 목록을 받습니다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -125,6 +141,46 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
     }
   }
 
+  function loadPreset(preset: Preset) {
+    setPresetId(preset.id);
+    setEditKeep(preset.edit_keep || "");
+    setEditAvoid(preset.edit_avoid || "");
+    setEditMood(preset.edit_mood || "");
+    setEditPeople(preset.edit_people || "");
+    setEditScenes(preset.edit_scenes || "");
+    setEditLength(preset.edit_length || "");
+    setEditStyle(preset.edit_style || "");
+  }
+
+  async function savePreset() {
+    if (!presetName.trim() && !presetId) {
+      onError("프리셋 이름을 적어 주세요.");
+      return;
+    }
+    try {
+      const saved = await api<{ preset: Preset }>("/api/presets", {
+        method: "POST",
+        body: JSON.stringify({
+          id: presetName.trim() ? undefined : presetId,
+          name: presetName.trim() || presets.find((item) => item.id === presetId)?.name,
+          edit_keep: editKeep,
+          edit_avoid: editAvoid,
+          edit_mood: editMood,
+          edit_people: editPeople,
+          edit_scenes: editScenes,
+          edit_length: editLength,
+          edit_style: editStyle,
+        }),
+      });
+      setPresetId(saved.preset.id);
+      setPresetName("");
+      const data = await api<{ presets: Preset[] }>("/api/presets");
+      setPresets(data.presets);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "프리셋을 저장하지 못했습니다.");
+    }
+  }
+
   async function startEdit() {
     onError("");
     if (!folder) {
@@ -155,6 +211,14 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
           ducking,
           sfx,
           bgm_mode: bgmMode,
+          preset_name: presetName.trim() || presets.find((item) => item.id === presetId)?.name || "",
+          edit_keep: editKeep,
+          edit_avoid: editAvoid,
+          edit_mood: editMood,
+          edit_people: editPeople,
+          edit_scenes: editScenes,
+          edit_length: editLength,
+          edit_style: editStyle,
         }),
       });
       setJob(data.job);
@@ -175,10 +239,10 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
   return (
     <div className="flex flex-col gap-4">
       <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-        <h2 className="mb-2 text-lg font-semibold">NAS 폴더</h2>
-        <p className="mb-3 text-sm text-slate-300">
-          프로젝트 폴더를 고르면 영상과 사진 개수를 셉니다. 1단계에서 만든 클립은 다시 세지 않습니다. 결과는 그 프로젝트 폴더 안에만 저장합니다.
-        </p>
+        <h2 className="mb-2 text-lg font-semibold">
+          NAS 폴더
+          <HelpTip text="프로젝트 폴더를 고르면 영상과 사진 개수를 셉니다. 1단계에서 만든 클립은 다시 세지 않습니다. 결과는 그 프로젝트 폴더 안에만 저장합니다." />
+        </h2>
         <select value={folder} onChange={(e) => setFolder(e.target.value)} className="w-full rounded-lg bg-[#0d1426] px-3 py-2">
           <option value="">폴더를 고르세요</option>
           {folders.map((item) => (
@@ -191,8 +255,10 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
       </section>
 
       <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-        <h2 className="mb-2 text-lg font-semibold">레퍼런스 스타일</h2>
-        <p className="mb-3 text-sm text-slate-300">원하는 편집 느낌의 영상 주소나 파일을 넣으면 컷 호흡과 분위기를 읽습니다.</p>
+        <h2 className="mb-2 text-lg font-semibold">
+          레퍼런스 스타일
+          <HelpTip text="원하는 편집 느낌의 영상 주소나 파일을 넣으면 컷 호흡과 분위기를 읽습니다." />
+        </h2>
         <input
           value={referenceUrl}
           onChange={(e) => setReferenceUrl(e.target.value)}
@@ -231,6 +297,57 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
             {referencePath ? <p className="text-sm text-slate-300">고른 파일: {referencePath.split("/").pop()}</p> : null}
           </div>
         )}
+      </section>
+
+      <DirectionFields
+        title="편집 방향"
+        help="남길 내용, 피할 내용, 분위기, 사람, 장면, 길이 느낌, 편집 스타일을 자세히 적어 주세요. 프리셋에 함께 저장됩니다."
+        fields={EDIT_DIRECTION_FIELDS}
+        values={{
+          edit_keep: editKeep,
+          edit_avoid: editAvoid,
+          edit_mood: editMood,
+          edit_people: editPeople,
+          edit_scenes: editScenes,
+          edit_length: editLength,
+          edit_style: editStyle,
+        }}
+        onChange={(key, value) => {
+          if (key === "edit_keep") setEditKeep(value);
+          if (key === "edit_avoid") setEditAvoid(value);
+          if (key === "edit_mood") setEditMood(value);
+          if (key === "edit_people") setEditPeople(value);
+          if (key === "edit_scenes") setEditScenes(value);
+          if (key === "edit_length") setEditLength(value);
+          if (key === "edit_style") setEditStyle(value);
+        }}
+      />
+
+      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
+        <h2 className="mb-2 text-lg font-semibold">편집 프리셋</h2>
+        <div className="mb-3 flex flex-wrap gap-2">
+          {presets.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="rounded-full bg-[#243154] px-3 py-2 text-sm"
+              onClick={() => loadPreset(preset)}
+            >
+              {preset.name}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            placeholder="새 프리셋 이름"
+            className="flex-1 rounded-lg bg-[#0d1426] px-3 py-2"
+          />
+          <button type="button" className="rounded-lg bg-[#243154] px-3 py-2" onClick={savePreset}>
+            편집 방향을 프리셋으로 저장
+          </button>
+        </div>
       </section>
 
       {hasPhotos ? (

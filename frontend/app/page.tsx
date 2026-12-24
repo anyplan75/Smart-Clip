@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { NasPathSettings } from "@/components/NasPathSettings";
-import { YoutubeCookieSettings } from "@/components/YoutubeCookieSettings";
+import { DirectionFields, EXTRACT_DIRECTION_FIELDS } from "@/components/DirectionFields";
+import { HelpTip } from "@/components/HelpTip";
 import { NativeBridge } from "@/components/NativeBridge";
-import { ServerSettings } from "@/components/ServerSettings";
+import { SettingsModal } from "@/components/SettingsModal";
 import { Stage2Panel } from "@/components/Stage2Panel";
 import { UrlDropZone } from "@/components/UrlDropZone";
 import {
@@ -27,10 +27,28 @@ const MODES = [
   { id: "mix", label: "혼합" },
 ] as const;
 
+const FILTERS = [
+  { id: "all", label: "전체" },
+  { id: "active", label: "진행/대기" },
+  { id: "done", label: "완료" },
+  { id: "failed", label: "실패만" },
+] as const;
+
+const RUNNING = new Set(["queued", "expanding", "analyzing", "extracting"]);
+
+type CookieInfo = { mode: string; error: string | null };
+
 export default function HomePage() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [cookie, setCookie] = useState<CookieInfo | null>(null);
   const [urls, setUrls] = useState("");
   const [criteria, setCriteria] = useState("핵심만 골라 주세요.");
+  const [keepNotes, setKeepNotes] = useState("");
+  const [avoidNotes, setAvoidNotes] = useState("");
+  const [moodNotes, setMoodNotes] = useState("");
+  const [peopleNotes, setPeopleNotes] = useState("");
+  const [sceneNotes, setSceneNotes] = useState("");
+  const [lengthNotes, setLengthNotes] = useState("");
   const [mode, setMode] = useState<(typeof MODES)[number]["id"]>("speech");
   const [padBefore, setPadBefore] = useState(3);
   const [padAfter, setPadAfter] = useState(3);
@@ -55,6 +73,10 @@ export default function HomePage() {
   const [serverUrl, setServerUrlState] = useState("");
   const [stage, setStage] = useState<1 | 2>(1);
   const [editFolder, setEditFolder] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]["id"]>("all");
+  const [openErrorId, setOpenErrorId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -66,8 +88,14 @@ export default function HomePage() {
       } catch {
         if (!cancelled) {
           setStatus(null);
-          setError("서버에 연결하지 못했습니다. Tailscale이 켜져 있는지, 서버 주소가 맞는지 확인해 주세요.");
+          setError("서버에 연결하지 못했습니다. 설정에서 서버 주소를 확인해 주세요.");
         }
+      }
+      try {
+        const cookieData = await api<CookieInfo>("/api/youtube/cookies");
+        if (!cancelled) setCookie(cookieData);
+      } catch {
+        if (!cancelled) setCookie(null);
       }
     }
 
@@ -76,7 +104,8 @@ export default function HomePage() {
       if (!cancelled) setServerUrlState(saved);
       if (isNativeApp() && !saved) {
         if (!cancelled) {
-          setError("먼저 서버 주소를 저장해 주세요. 폰에서 Tailscale을 켠 뒤 Tailscale 이름이나 100.x 주소를 넣습니다.");
+          setError("먼저 설정에서 서버 주소를 저장해 주세요.");
+          setSettingsOpen(true);
         }
         return;
       }
@@ -108,9 +137,6 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!job?.id) return;
-    if (["done", "failed", "review"].includes(job.status) && job.status !== "review") {
-      /* review 는 사용자가 고를 때까지 유지 */
-    }
     const source = new EventSource(apiUrl(`/api/jobs/${job.id}/events`));
     source.onmessage = (event) => {
       const next = JSON.parse(event.data) as Job;
@@ -130,9 +156,34 @@ export default function HomePage() {
   }, [job?.id, job?.status]);
 
   const parsedCount = useMemo(() => extractYoutubeUrls(urls).length, [urls]);
+  const videos = job?.videos || [];
+  const counts = useMemo(() => {
+    const total = videos.length;
+    const done = videos.filter((item) => item.status === "analyzed" || item.status === "saved").length;
+    const failed = videos.filter((item) => item.status === "failed" || item.status === "cancelled").length;
+    const waiting = videos.filter((item) => ["queued", "retry", "running"].includes(item.status)).length;
+    return { total, done, waiting, failed };
+  }, [videos]);
+  const filtered = videos.filter((item) => {
+    if (filter === "active") return ["queued", "retry", "running"].includes(item.status);
+    if (filter === "done") return item.status === "analyzed" || item.status === "saved";
+    if (filter === "failed") return item.status === "failed" || item.status === "cancelled";
+    return true;
+  });
+  const running = Boolean(job && RUNNING.has(job.status));
+  const nasOk = Boolean(status?.nas.writable);
+  const review = job?.candidates || [];
+  const cookieLabel =
+    cookie?.mode === "off" ? "쿠키 끔" : cookie?.mode === "file" ? "쿠키 파일" : "크롬 쿠키";
 
   function loadPreset(preset: Preset) {
     setCriteria(preset.criteria);
+    setKeepNotes(preset.keep_notes || "");
+    setAvoidNotes(preset.avoid_notes || "");
+    setMoodNotes(preset.mood_notes || "");
+    setPeopleNotes(preset.people_notes || "");
+    setSceneNotes(preset.scene_notes || "");
+    setLengthNotes(preset.length_notes || "");
     setMode((preset.mode as typeof mode) || "speech");
     setMinLen(preset.min_len == null ? "" : String(preset.min_len));
     setMaxLen(preset.max_len == null ? "" : String(preset.max_len));
@@ -154,6 +205,12 @@ export default function HomePage() {
         body: JSON.stringify({
           name: presetName.trim(),
           criteria,
+          keep_notes: keepNotes,
+          avoid_notes: avoidNotes,
+          mood_notes: moodNotes,
+          people_notes: peopleNotes,
+          scene_notes: sceneNotes,
+          length_notes: lengthNotes,
           mode,
           min_len: minLen ? Number(minLen) : null,
           max_len: maxLen ? Number(maxLen) : null,
@@ -192,6 +249,12 @@ export default function HomePage() {
           text: found.join("\n"),
           urls: found,
           criteria,
+          keep_notes: keepNotes,
+          avoid_notes: avoidNotes,
+          mood_notes: moodNotes,
+          people_notes: peopleNotes,
+          scene_notes: sceneNotes,
+          length_notes: lengthNotes,
           mode,
           pad_before: padBefore,
           pad_after: padAfter,
@@ -212,6 +275,32 @@ export default function HomePage() {
       setJob(data.job);
     } catch (err) {
       setError(err instanceof Error ? err.message : "작업을 시작하지 못했습니다.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelJob() {
+    if (!job) return;
+    setBusy(true);
+    try {
+      const data = await api<{ job: Job }>(`/api/jobs/${job.id}/cancel`, { method: "POST" });
+      setJob(data.job);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "작업을 중단하지 못했습니다.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryFailed() {
+    if (!job) return;
+    setBusy(true);
+    try {
+      const data = await api<{ job: Job }>(`/api/jobs/${job.id}/retry-failed`, { method: "POST" });
+      setJob(data.job);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "실패한 영상을 다시 넣지 못했습니다.");
     } finally {
       setBusy(false);
     }
@@ -246,11 +335,25 @@ export default function HomePage() {
     setJob(fresh);
   }
 
-  const nasOk = Boolean(status?.nas.writable);
-  const review = job?.candidates || [];
+  function stageLabel(video: Job["videos"][number]) {
+    if (video.status === "queued") return "대기";
+    if (video.status === "retry") return "다시 시도";
+    if (video.status === "running") return job?.progress?.video_row_id === video.id ? job.progress.message || "분석 중" : "분석 중";
+    if (video.status === "analyzed" || video.status === "saved") return "완료";
+    if (video.status === "cancelled") return "중단";
+    if (video.status === "failed") return "실패";
+    return video.status;
+  }
+
+  function statusIcon(videoStatus: string) {
+    if (videoStatus === "analyzed" || videoStatus === "saved") return "●";
+    if (videoStatus === "failed" || videoStatus === "cancelled") return "▲";
+    if (videoStatus === "running") return "◉";
+    return "○";
+  }
 
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-5 pb-16">
+    <div className="flex h-dvh flex-col bg-[var(--background)]">
       <NativeBridge
         onText={(text) => {
           const found = extractYoutubeUrls(text);
@@ -262,283 +365,331 @@ export default function HomePage() {
           setUrls(found.join("\n"));
         }}
       />
-      <header className="flex flex-col gap-3 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Smart-Clip</h1>
-          <p className="text-sm text-slate-300">유튜브에서 핵심 구간을 골라 NAS에 저장합니다.</p>
+      <header className="flex h-14 shrink-0 items-center gap-2 overflow-x-auto border-b border-[var(--line)] px-3">
+        <strong className="shrink-0 whitespace-nowrap text-base">Smart-Clip</strong>
+        <div className="flex shrink-0 rounded-lg border border-[var(--line)] p-0.5 text-xs sm:text-sm">
+          <button
+            type="button"
+            onClick={() => setStage(1)}
+            className={`rounded-md px-2 py-1 ${stage === 1 ? "bg-[var(--accent)] text-black" : "text-slate-300"}`}
+          >
+            1. 영상 수집
+          </button>
+          <button
+            type="button"
+            onClick={() => setStage(2)}
+            className={`rounded-md px-2 py-1 ${stage === 2 ? "bg-[var(--accent)] text-black" : "text-slate-300"}`}
+          >
+            2. 자동 편집
+          </button>
         </div>
-        <div className="text-sm">
-          <p>
-            NAS:{" "}
-            <span className={nasOk ? "text-[var(--ok)]" : "text-[var(--danger)]"}>
-              {nasOk ? "연결됨" : "연결 안 됨"}
-            </span>
-          </p>
-          <p>남은 공간: {formatBytes(status?.nas.free_bytes ?? null)}</p>
-          <p className="mt-1 max-w-xs break-all text-slate-300">
-            저장 위치: {status?.nas.entered_path || status?.nas.path || "아직 없음"}
-          </p>
+        <div className="ml-auto flex shrink-0 items-center gap-2 text-xs">
+          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--line)] px-2 py-1">
+            <span className={`h-2 w-2 rounded-full ${nasOk ? "bg-[var(--ok)]" : "bg-[var(--danger)]"}`} />
+            NAS {formatBytes(status?.nas.free_bytes ?? null)}
+          </span>
+          <span className="whitespace-nowrap rounded-full border border-[var(--line)] px-2 py-1">{cookieLabel}</span>
+          <button
+            type="button"
+            className="rounded-md border border-[var(--line)] px-2 py-1"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="설정"
+          >
+            ⚙
+          </button>
         </div>
       </header>
 
-      {status?.errors?.length ? (
-        <div className="rounded-xl border border-[var(--danger)] bg-[#2a1520] p-3 text-sm text-[var(--danger)]">
-          {status.errors.map((msg) => (
-            <p key={msg}>{msg}</p>
-          ))}
-        </div>
-      ) : null}
+      {error ? <div className="border-b border-[var(--line)] px-3 py-2 text-sm text-[var(--danger)]">{error}</div> : null}
 
-      {error ? (
-        <div className="rounded-xl border border-[var(--danger)] bg-[#2a1520] p-3 text-sm text-[var(--danger)]">{error}</div>
-      ) : null}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
+        <aside className="flex w-full flex-col border-[var(--line)] md:h-full md:w-[420px] md:shrink-0 md:overflow-hidden md:border-r">
+          <div className="space-y-3 p-3 md:min-h-0 md:flex-1 md:overflow-y-auto">
+            {stage === 2 ? (
+              <Stage2Panel initialFolder={editFolder} onError={setError} />
+            ) : (
+              <>
+                <UrlDropZone value={urls} onChange={setUrls} onError={setError} />
+                <p className="text-xs text-slate-400">찾은 주소 {parsedCount}개</p>
+                <section className="studio-card p-3">
+                  <h2 className="mb-2 text-sm font-semibold">
+                    추출 기준
+                    <HelpTip text="전체 방향을 길게 적어도 됩니다. 아래 추출 방향 칸에 남길 내용, 피할 내용, 분위기, 사람, 장면, 길이 느낌을 나눠 적을 수 있습니다." />
+                  </h2>
+                  <textarea
+                    value={criteria}
+                    onChange={(e) => setCriteria(e.target.value)}
+                    rows={4}
+                    className="w-full rounded-lg bg-[#0b0f17] p-2 text-sm"
+                    placeholder="예: 결론을 말하는 부분"
+                  />
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {presets.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className="rounded-full border border-[var(--line)] px-2 py-1 text-xs"
+                        onClick={() => loadPreset(preset)}
+                      >
+                        {preset.name}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex gap-1">
+                    <input
+                      value={presetName}
+                      onChange={(e) => setPresetName(e.target.value)}
+                      placeholder="새 프리셋 이름"
+                      className="flex-1 rounded-lg bg-[#0b0f17] px-2 py-1 text-sm"
+                    />
+                    <button type="button" className="rounded-lg border border-[var(--line)] px-2 py-1 text-xs" onClick={savePreset}>
+                      저장
+                    </button>
+                  </div>
+                </section>
+                <DirectionFields
+                  title="추출 방향"
+                  help="어떤 구간을 남기고 무엇을 뺄지 자세히 적어 주세요. 프리셋에 함께 저장됩니다."
+                  fields={EXTRACT_DIRECTION_FIELDS}
+                  values={{
+                    keep_notes: keepNotes,
+                    avoid_notes: avoidNotes,
+                    mood_notes: moodNotes,
+                    people_notes: peopleNotes,
+                    scene_notes: sceneNotes,
+                    length_notes: lengthNotes,
+                  }}
+                  onChange={(key, value) => {
+                    if (key === "keep_notes") setKeepNotes(value);
+                    if (key === "avoid_notes") setAvoidNotes(value);
+                    if (key === "mood_notes") setMoodNotes(value);
+                    if (key === "people_notes") setPeopleNotes(value);
+                    if (key === "scene_notes") setSceneNotes(value);
+                    if (key === "length_notes") setLengthNotes(value);
+                  }}
+                />
+                <section className="studio-card p-3">
+                  <h2 className="mb-2 text-sm font-semibold">모드</h2>
+                  <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg border border-[var(--line)] p-0.5">
+                    {MODES.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setMode(item.id)}
+                        className={`rounded-md px-2 py-1 text-sm ${mode === item.id ? "bg-[var(--accent)] text-black" : ""}`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+                    <label>
+                      앞 여유(초)
+                      <input type="number" min={0} value={padBefore} onChange={(e) => setPadBefore(Number(e.target.value))} className="mt-1 w-full rounded bg-[#0b0f17] px-2 py-1" />
+                    </label>
+                    <label>
+                      뒤 여유(초)
+                      <input type="number" min={0} value={padAfter} onChange={(e) => setPadAfter(Number(e.target.value))} className="mt-1 w-full rounded bg-[#0b0f17] px-2 py-1" />
+                    </label>
+                    <label>
+                      최소 길이
+                      <input value={minLen} onChange={(e) => setMinLen(e.target.value)} className="mt-1 w-full rounded bg-[#0b0f17] px-2 py-1" />
+                    </label>
+                    <label>
+                      최대 길이
+                      <input value={maxLen} onChange={(e) => setMaxLen(e.target.value)} className="mt-1 w-full rounded bg-[#0b0f17] px-2 py-1" />
+                    </label>
+                    <label className="col-span-2 sm:col-span-1">
+                      최대 클립
+                      <select value={maxClips} onChange={(e) => setMaxClips(e.target.value)} className="mt-1 w-full rounded bg-[#0b0f17] px-2 py-1">
+                        <option value="3">3개</option>
+                        <option value="5">5개</option>
+                        <option value="unlimited">제한 없음</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+                <section className="studio-card p-3">
+                  <button type="button" className="flex w-full items-center justify-between text-sm font-semibold" onClick={() => setAdvancedOpen((v) => !v)}>
+                    저장과 화질
+                    <span>{advancedOpen ? "접기" : "펼치기"}</span>
+                  </button>
+                  {advancedOpen ? (
+                    <div className="mt-2 space-y-2 text-sm">
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
+                        경계를 장면에 맞추기
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={merge} onChange={(e) => setMerge(e.target.checked)} />
+                        겹치는 구간 합치기
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={skipIntro} onChange={(e) => setSkipIntro(e.target.checked)} />
+                        반복 인트로 건너뛰기
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={autoSave} onChange={(e) => setAutoSave(e.target.checked)} />
+                        점수 이상이면 바로 저장
+                      </label>
+                      {autoSave ? (
+                        <label className="block text-xs">
+                          자동 저장 점수
+                          <input type="number" min={0} max={100} value={autoScore} onChange={(e) => setAutoScore(Number(e.target.value))} className="mt-1 w-full rounded bg-[#0b0f17] px-2 py-1" />
+                        </label>
+                      ) : null}
+                      <label className="block text-xs">
+                        화질
+                        <select value={encode} onChange={(e) => setEncode(e.target.value)} className="mt-1 w-full rounded bg-[#0b0f17] px-2 py-1">
+                          <option value="copy">원본 그대로</option>
+                          <option value="h264">H.264 고화질</option>
+                          <option value="prores">ProRes</option>
+                        </select>
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={fcpxml} onChange={(e) => setFcpxml(e.target.checked)} />
+                        FCPXML
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={fcp7xml} onChange={(e) => setFcp7xml(e.target.checked)} />
+                        FCP7 XML
+                      </label>
+                      <label className="block text-xs">
+                        프로젝트 폴더 이름
+                        <input value={nasSubfolder} onChange={(e) => setNasSubfolder(e.target.value)} className="mt-1 w-full rounded bg-[#0b0f17] px-2 py-1" />
+                      </label>
+                    </div>
+                  ) : null}
+                </section>
+              </>
+            )}
+          </div>
+          {stage === 1 ? (
+            <div className="border-t border-[var(--line)] p-3">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={running ? cancelJob : startJob}
+                className={`w-full rounded-xl px-4 py-2.5 text-base font-semibold disabled:opacity-60 ${
+                  running ? "bg-[var(--danger)] text-white" : "bg-[var(--accent)] text-black"
+                }`}
+              >
+                {running ? "작업 중단" : "분석 시작"}
+              </button>
+            </div>
+          ) : null}
+        </aside>
 
-      <ServerSettings
-        onSaved={(url) => {
-          setServerUrlState(url);
-          setError("");
-        }}
-      />
-
-      <NasPathSettings
-        onSaved={() => {
-          api<SystemStatus>("/api/status")
-            .then(setStatus)
-            .catch(() => undefined);
-        }}
-      />
-
-      <YoutubeCookieSettings />
-
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => setStage(1)}
-          className={`rounded-lg px-3 py-2 ${stage === 1 ? "bg-[var(--accent)] text-black" : "bg-[#243154]"}`}
-        >
-          1단계 구간 모으기
-        </button>
-        <button
-          type="button"
-          onClick={() => setStage(2)}
-          className={`rounded-lg px-3 py-2 ${stage === 2 ? "bg-[var(--accent)] text-black" : "bg-[#243154]"}`}
-        >
-          2단계 자동편집
-        </button>
-      </div>
-
-      {stage === 2 ? <Stage2Panel initialFolder={editFolder} onError={setError} /> : null}
-
-      {stage === 1 ? (
-        <>
-      <UrlDropZone value={urls} onChange={setUrls} onError={setError} />
-      <p className="text-sm text-slate-400">찾은 주소 {parsedCount}개 (겹치는 주소는 하나만 남깁니다)</p>
-
-      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-        <h2 className="mb-2 text-lg font-semibold">추출 기준</h2>
-        <textarea
-          value={criteria}
-          onChange={(e) => setCriteria(e.target.value)}
-          rows={3}
-          className="w-full rounded-lg bg-[#0d1426] p-3"
-          placeholder="예: 결론을 말하는 부분, 제품이 처음 나오는 장면"
-        />
-        <div className="mt-3 flex flex-wrap gap-2">
-          {presets.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className="rounded-full bg-[#243154] px-3 py-2 text-sm"
-              onClick={() => loadPreset(preset)}
-            >
-              {preset.name}
-            </button>
-          ))}
-        </div>
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-          <input
-            value={presetName}
-            onChange={(e) => setPresetName(e.target.value)}
-            placeholder="새 프리셋 이름"
-            className="flex-1 rounded-lg bg-[#0d1426] px-3 py-2"
-          />
-          <button type="button" className="rounded-lg bg-[#243154] px-3 py-2" onClick={savePreset}>
-            지금 설정을 프리셋으로 저장
-          </button>
-        </div>
-      </section>
-
-      <section className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-          <h2 className="mb-3 text-lg font-semibold">모드와 길이</h2>
-          <div className="mb-3 flex flex-wrap gap-2">
-            {MODES.map((item) => (
+        <section className="flex min-h-[70vh] min-w-0 flex-1 flex-col gap-3 overflow-hidden p-3 md:min-h-0">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+            {[
+              ["전체", counts.total],
+              ["완료", counts.done],
+              ["대기", counts.waiting],
+              ["실패", counts.failed],
+            ].map(([label, value]) => (
+              <div key={String(label)} className="studio-card p-3">
+                <p className="text-xs text-slate-400">{label}</p>
+                <p className="text-xl font-semibold">{value}</p>
+              </div>
+            ))}
+          </div>
+          <div className="studio-card p-3">
+            <div className="mb-2 flex items-center justify-between text-sm">
+              <span>{job?.message || "아직 시작한 작업이 없습니다."}</span>
+              <span>{job?.progress?.percent || 0}%</span>
+            </div>
+            <div className="h-2 overflow-hidden rounded-full bg-[#0b0f17]">
+              <div className="h-full bg-[var(--accent)]" style={{ width: `${job?.progress?.percent || 0}%` }} />
+            </div>
+            {job?.excluded_count ? <p className="mt-2 text-xs text-slate-400">제외 {job.excluded_count}개</p> : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {FILTERS.map((item) => (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setMode(item.id)}
-                className={`rounded-lg px-3 py-2 ${mode === item.id ? "bg-[var(--accent)] text-black" : "bg-[#243154]"}`}
+                onClick={() => setFilter(item.id)}
+                className={`rounded-full px-2 py-1 text-xs ${filter === item.id ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`}
               >
                 {item.label}
               </button>
             ))}
+            <button type="button" className="ml-auto rounded-lg border border-[var(--line)] px-2 py-1 text-xs" onClick={retryFailed}>
+              실패 다시 시도
+            </button>
           </div>
-          <label className="mb-2 block text-sm">
-            앞 여유(초)
-            <input type="number" min={0} value={padBefore} onChange={(e) => setPadBefore(Number(e.target.value))} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2" />
-          </label>
-          <label className="mb-2 block text-sm">
-            뒤 여유(초)
-            <input type="number" min={0} value={padAfter} onChange={(e) => setPadAfter(Number(e.target.value))} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2" />
-          </label>
-          <label className="mb-2 block text-sm">
-            최소 길이(초, 비우면 제한 없음)
-            <input value={minLen} onChange={(e) => setMinLen(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2" />
-          </label>
-          <label className="mb-2 block text-sm">
-            최대 길이(초, 비우면 제한 없음)
-            <input value={maxLen} onChange={(e) => setMaxLen(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2" />
-          </label>
-          <label className="block text-sm">
-            영상당 최대 클립
-            <select value={maxClips} onChange={(e) => setMaxClips(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
-              <option value="3">3개</option>
-              <option value="5">5개</option>
-              <option value="unlimited">제한 없음</option>
-            </select>
-          </label>
-        </div>
-
-        <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-          <h2 className="mb-3 text-lg font-semibold">저장 방법</h2>
-          <label className="mb-2 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
-            경계를 1초 안에서 장면/말에 맞추기
-          </label>
-          <label className="mb-2 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={merge} onChange={(e) => setMerge(e.target.checked)} />
-            겹치는 구간 합치기
-          </label>
-          <label className="mb-2 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={skipIntro} onChange={(e) => setSkipIntro(e.target.checked)} />
-            반복 인트로/아웃트로 건너뛰기
-          </label>
-          <label className="mb-2 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={autoSave} onChange={(e) => setAutoSave(e.target.checked)} />
-            점수 이상이면 바로 저장
-          </label>
-          {autoSave ? (
-            <label className="mb-2 block text-sm">
-              자동 저장 점수
-              <input type="number" min={0} max={100} value={autoScore} onChange={(e) => setAutoScore(Number(e.target.value))} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2" />
-            </label>
-          ) : null}
-          <label className="mb-2 block text-sm">
-            화질
-            <select value={encode} onChange={(e) => setEncode(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2">
-              <option value="copy">원본 그대로 (최고 화질, 다시 압축하지 않음)</option>
-              <option value="h264">편집용 H.264 고화질</option>
-              <option value="prores">편집용 ProRes</option>
-            </select>
-          </label>
-          <label className="mb-2 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={fcpxml} onChange={(e) => setFcpxml(e.target.checked)} />
-            FCPXML 타임라인 만들기
-          </label>
-          <label className="mb-2 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={fcp7xml} onChange={(e) => setFcp7xml(e.target.checked)} />
-            FCP7 XML 타임라인 만들기
-          </label>
-          <label className="block text-sm">
-            프로젝트 폴더 이름 (비우면 날짜_프로젝트이름). 파일은 이 폴더 안에만 저장합니다.
-            <input value={nasSubfolder} onChange={(e) => setNasSubfolder(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2" />
-          </label>
-        </div>
-      </section>
-
-      <button
-        type="button"
-        disabled={busy}
-        onClick={startJob}
-        className="rounded-xl bg-[var(--accent)] px-4 py-3 text-lg font-semibold text-black disabled:opacity-60"
-      >
-        {busy ? "처리 중..." : "분석 시작"}
-      </button>
-
-      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-        <h2 className="mb-2 text-lg font-semibold">진행 상황</h2>
-        {!job ? (
-          <p className="text-sm text-slate-300">아직 시작한 작업이 없습니다.</p>
-        ) : (
-          <div className="space-y-2 text-sm">
-            <p>상태: {job.status}</p>
-            <p>{job.message}</p>
-            <div className="h-2 overflow-hidden rounded-full bg-[#0d1426]">
-              <div className="h-full bg-[var(--accent)]" style={{ width: `${job.progress?.percent || 0}%` }} />
-            </div>
-            {job.videos?.length ? (
-              <ul className="list-disc pl-5">
-                {job.videos.map((video) => (
-                  <li key={video.id}>
-                    {video.title || "영상"} — {video.status}
-                    {video.error ? ` (${video.error})` : ""}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            {job.errors?.length ? (
-              <div className="text-[var(--danger)]">
-                {job.errors.map((item, idx) => (
-                  <p key={idx}>{item.message}</p>
-                ))}
-              </div>
-            ) : null}
-            {job.status === "done" && job.output_dir ? (
-              <button
-                type="button"
-                className="rounded-lg bg-[var(--accent)] px-3 py-2 text-black"
-                onClick={() => {
-                  setEditFolder(job.output_dir || "");
-                  setStage(2);
-                }}
-              >
-                이 폴더로 바로 자동편집 시작
-              </button>
-            ) : null}
+          <div className="studio-card h-72 min-h-0 overflow-auto md:h-auto md:flex-1">
+            <table className="w-full text-left text-sm">
+              <thead className="sticky top-0 bg-[var(--card)] text-xs text-slate-400">
+                <tr>
+                  <th className="px-2 py-2">상태</th>
+                  <th className="px-2 py-2">제목</th>
+                  <th className="px-2 py-2">단계</th>
+                  <th className="px-2 py-2">결과</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!filtered.length ? (
+                  <tr>
+                    <td className="px-2 py-4 text-slate-400" colSpan={4}>
+                      표시할 영상이 없습니다.
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.map((video) => {
+                    const short = video.error_short || "";
+                    return (
+                      <tr key={video.id} className="border-t border-[var(--line)] align-top">
+                        <td className="px-2 py-2">{statusIcon(video.status)}</td>
+                        <td className="px-2 py-2">{video.title || "영상"}</td>
+                        <td className="px-2 py-2 text-xs text-slate-300">{stageLabel(video)}</td>
+                        <td className="px-2 py-2 text-xs">
+                          {short ? (
+                            <button type="button" className="text-left text-[var(--danger)]" onClick={() => setOpenErrorId(openErrorId === video.id ? null : video.id)}>
+                              {short}
+                            </button>
+                          ) : video.status === "analyzed" || video.status === "saved" ? (
+                            "완료"
+                          ) : (
+                            "-"
+                          )}
+                          {openErrorId === video.id && video.error ? (
+                            <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap text-[11px] text-slate-400">{video.error}</pre>
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
-        )}
-      </section>
-
-      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold">검토 목록</h2>
-          {job?.status === "review" ? (
-            <button type="button" className="rounded-lg bg-[var(--accent)] px-3 py-2 text-black" onClick={saveSelected}>
-              고른 구간을 NAS에 저장
+          {job?.status === "done" && job.output_dir ? (
+            <button
+              type="button"
+              className="rounded-lg bg-[var(--accent)] px-3 py-2 text-black"
+              onClick={() => {
+                setEditFolder(job.output_dir || "");
+                setStage(2);
+              }}
+            >
+              이 폴더로 바로 자동편집 시작
             </button>
           ) : null}
-        </div>
-        {!review.length ? (
-          <p className="text-sm text-slate-300">아직 검토할 구간이 없습니다. 분석이 끝나면 점수 순으로 여기에 나타납니다.</p>
-        ) : (
-          <div className="grid gap-3">
-            {review.map((cand) => {
-              const duration = Math.max(0, cand.end_sec - cand.start_sec);
-              const thumb =
-                cand.thumb_name && cand.thumb_name.includes(".")
-                  ? apiUrl(`/api/thumbs/${cand.thumb_name}`)
-                  : cand.youtube_id
-                    ? `https://i.ytimg.com/vi/${cand.youtube_id}/hqdefault.jpg`
-                    : "";
-              return (
-                <article key={cand.id} className="grid gap-3 rounded-xl bg-[#0d1426] p-3 md:grid-cols-[160px_1fr]">
-                  {thumb ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={thumb} alt="" className="h-24 w-full rounded-lg object-cover md:h-full" />
-                  ) : (
-                    <div className="h-24 rounded-lg bg-[#1b2744]" />
-                  )}
-                  <div className="space-y-2 text-sm">
+          {review.length ? (
+            <div className="studio-card max-h-56 overflow-auto p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <h2 className="text-sm font-semibold">검토 목록</h2>
+                {job?.status === "review" ? (
+                  <button type="button" className="rounded-lg bg-[var(--accent)] px-2 py-1 text-xs text-black" onClick={saveSelected}>
+                    고른 구간 저장
+                  </button>
+                ) : null}
+              </div>
+              <div className="space-y-2">
+                {review.map((cand) => (
+                  <article key={cand.id} className="rounded-lg bg-[#0b0f17] p-2 text-xs">
                     <label className="flex items-center gap-2">
                       <input
                         type="checkbox"
@@ -550,41 +701,46 @@ export default function HomePage() {
                       </strong>
                     </label>
                     <p>
-                      {formatTime(cand.start_sec)} ~ {formatTime(cand.end_sec)} · {duration.toFixed(1)}초
+                      {formatTime(cand.start_sec)} ~ {formatTime(cand.end_sec)}
                     </p>
-                    <p>이유: {cand.reason}</p>
-                    <p>말: {cand.captions || "(말 정보 없음)"}</p>
-                    <div className="flex flex-wrap gap-2">
-                      <label>
-                        시작
-                        <input
-                          type="number"
-                          step="0.1"
-                          defaultValue={cand.start_sec}
-                          className="ml-1 w-24 rounded bg-[#141b2e] px-2 py-1"
-                          onBlur={(e) => patchCandidate(cand, Number(e.target.value), cand.end_sec)}
-                        />
-                      </label>
-                      <label>
-                        끝
-                        <input
-                          type="number"
-                          step="0.1"
-                          defaultValue={cand.end_sec}
-                          className="ml-1 w-24 rounded bg-[#141b2e] px-2 py-1"
-                          onBlur={(e) => patchCandidate(cand, cand.start_sec, Number(e.target.value))}
-                        />
-                      </label>
+                    <p>{cand.reason}</p>
+                    <div className="mt-1 flex gap-2">
+                      <input
+                        type="number"
+                        step="0.1"
+                        defaultValue={cand.start_sec}
+                        className="w-20 rounded bg-[#131926] px-1"
+                        onBlur={(e) => patchCandidate(cand, Number(e.target.value), cand.end_sec)}
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        defaultValue={cand.end_sec}
+                        className="w-20 rounded bg-[#131926] px-1"
+                        onBlur={(e) => patchCandidate(cand, cand.start_sec, Number(e.target.value))}
+                      />
                     </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-        </>
-      ) : null}
-    </main>
+                  </article>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onServerSaved={(url) => {
+          setServerUrlState(url);
+          setError("");
+        }}
+        onNasSaved={() => {
+          api<SystemStatus>("/api/status")
+            .then(setStatus)
+            .catch(() => undefined);
+        }}
+      />
+    </div>
   );
 }

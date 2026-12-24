@@ -10,28 +10,33 @@ from typing import Any
 
 from yt_dlp import YoutubeDL
 
+from .cancel import raise_if_cancelled, register_proc, unregister_proc, ydl_progress_hook
 from .config import settings
 from .cookie_settings import resolved_cookie_choice
 
 
-def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]]]:
+def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]], int]:
     videos: list[dict[str, Any]] = []
     title = "playlist"
     seen: set[str] = set()
+    excluded = 0
     for url in urls:
+        raise_if_cancelled()
         info = _extract(url, download=False)
         if not info:
             continue
         if info.get("_type") == "playlist" or info.get("entries"):
             title = info.get("title") or title
             for entry in info.get("entries") or []:
-                if not entry:
+                if skip_playlist_entry(entry):
+                    excluded += 1
                     continue
                 vid = entry.get("id")
                 webpage = entry.get("url") or entry.get("webpage_url")
-                if vid and not str(webpage).startswith("http"):
+                if vid and not str(webpage or "").startswith("http"):
                     webpage = f"https://www.youtube.com/watch?v={vid}"
                 if not webpage:
+                    excluded += 1
                     continue
                 key = vid or webpage
                 if key in seen:
@@ -41,11 +46,14 @@ def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]]]:
                     {
                         "url": webpage,
                         "video_id": vid,
-                        "title": entry.get("title") or "제목없음",
+                        "title": (entry.get("title") or "").strip(),
                         "duration": entry.get("duration"),
                     }
                 )
         else:
+            if skip_playlist_entry(info):
+                excluded += 1
+                continue
             vid = info.get("id")
             webpage = info.get("webpage_url") or url
             key = vid or webpage
@@ -58,15 +66,36 @@ def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]]]:
                 {
                     "url": webpage,
                     "video_id": vid,
-                    "title": info.get("title") or "제목없음",
+                    "title": (info.get("title") or "").strip() or "제목없음",
                     "duration": info.get("duration"),
                 }
             )
-    if not videos:
+    if not videos and excluded == 0:
         # 펼치기에 실패해도 원래 주소는 대기열에 남겨 재시도할 수 있게 합니다.
         for url in urls:
             videos.append({"url": url, "video_id": None, "title": url, "duration": None})
-    return title, videos
+    return title, videos, excluded
+
+
+def skip_playlist_entry(entry: dict[str, Any] | None) -> bool:
+    if not entry:
+        return True
+    title = str(entry.get("title") or "").strip()
+    lowered = title.lower()
+    availability = str(entry.get("availability") or "").strip().lower()
+    if availability in {"private", "premium_only", "subscriber_only"}:
+        return True
+    if not title or lowered in {"untitled", "제목없음", "제목 없음"}:
+        return True
+    markers = (
+        "[private video]",
+        "[deleted video]",
+        "private video",
+        "deleted video",
+        "비공개 동영상",
+        "삭제된 동영상",
+    )
+    return any(marker in lowered for marker in markers)
 
 
 def ydl_base_opts() -> dict[str, Any]:
@@ -77,6 +106,7 @@ def ydl_base_opts() -> dict[str, Any]:
         "sleep_interval": 3,
         "max_sleep_interval": 6,
         "sleep_interval_requests": 3,
+        "progress_hooks": [ydl_progress_hook],
     }
     opts.update(cookie_ydl_opts())
     return opts
@@ -308,8 +338,15 @@ def download_section(url: str, start: float, end: float, dest: Path) -> Path:
     ]
     cmd.extend(cookie_cli_args())
     cmd.append(url)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    raise_if_cancelled()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    register_proc(proc)
+    try:
+        _stdout, _stderr = proc.communicate()
+    finally:
+        unregister_proc(proc)
     if proc.returncode != 0:
+        raise_if_cancelled()
         raise RuntimeError("구간 영상을 받지 못했습니다. 주소와 네트워크를 확인해 주세요.")
     found = _find_media(dest)
     if not found:

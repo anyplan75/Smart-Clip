@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { HelpTip } from "@/components/HelpTip";
 import { api } from "@/lib/api";
 
 type CookieInfo = {
@@ -57,10 +58,10 @@ export function YoutubeCookieSettings() {
 
   return (
     <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-      <h2 className="mb-2 text-lg font-semibold">유튜브 쿠키</h2>
-      <p className="mb-3 text-sm text-slate-300">
-        유튜브가 봇 확인을 요구하면 맥의 크롬 쿠키를 쓰거나, cookies.txt 경로를 지정합니다. 쿠키 내용은 보여 주지도, 저장하지도 않습니다.
-      </p>
+      <h2 className="mb-2 text-lg font-semibold">
+        유튜브 쿠키
+        <HelpTip text="유튜브가 봇 확인을 요구하면 맥의 크롬 쿠키를 쓰거나, cookies.txt 경로를 지정합니다. 쿠키 내용은 보여 주지도, 저장하지도 않습니다." />
+      </h2>
       <div className="mb-3 flex flex-col gap-2">
         {MODES.map((item) => (
           <label key={item.id} className="flex items-center gap-2 text-sm">

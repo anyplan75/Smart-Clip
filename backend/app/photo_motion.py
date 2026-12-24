@@ -61,17 +61,20 @@ def veo_clip(photo: Path, dest: Path, prompt: str) -> Path:
     )
 
 
-def make_photo_clip(photo: Path, dest: Path, mode: str, important: bool) -> Path:
+def make_photo_clip(photo: Path, dest: Path, mode: str, important: bool, direction: str = "") -> Path:
+    camera = "시네마틱 카메라 무빙"
+    if direction.strip():
+        camera = f"{camera}\n편집 방향:\n{direction.strip()}"
     if mode == "kenburns":
         return ken_burns(photo, dest)
     if mode == "parallax":
         return parallax_25d(photo, dest)
     if mode == "veo":
-        return veo_clip(photo, dest, "시네마틱 카메라 무빙")
+        return veo_clip(photo, dest, camera)
     if mode == "mix":
         if important:
             try:
-                return veo_clip(photo, dest, "시네마틱 카메라 무빙")
+                return veo_clip(photo, dest, camera)
             except RuntimeError:
                 return parallax_25d(photo, dest)
         return parallax_25d(photo, dest)

@@ -31,7 +31,7 @@ from .nas_path import (
 )
 from .stage2_worker import start_stage2_worker
 from .urls import extract_youtube_urls
-from .worker import save_selected, start_worker
+from .worker import cancel_job, retry_failed, save_selected, start_worker
 
 app = FastAPI(title="Smart-Clip", version="0.1.0")
 app.add_middleware(
@@ -67,6 +67,12 @@ class JobBody(BaseModel):
     text: str = ""
     urls: list[str] = Field(default_factory=list)
     criteria: str = ""
+    keep_notes: str = ""
+    avoid_notes: str = ""
+    mood_notes: str = ""
+    people_notes: str = ""
+    scene_notes: str = ""
+    length_notes: str = ""
     mode: str = "speech"
     pad_before: float = 3
     pad_after: float = 3
@@ -87,15 +93,28 @@ class JobBody(BaseModel):
 class PresetBody(BaseModel):
     id: str | None = None
     name: str
-    criteria: str
-    mode: str = "speech"
+    criteria: str | None = None
+    keep_notes: str | None = None
+    avoid_notes: str | None = None
+    mood_notes: str | None = None
+    people_notes: str | None = None
+    scene_notes: str | None = None
+    length_notes: str | None = None
+    edit_keep: str | None = None
+    edit_avoid: str | None = None
+    edit_mood: str | None = None
+    edit_people: str | None = None
+    edit_scenes: str | None = None
+    edit_length: str | None = None
+    edit_style: str | None = None
+    mode: str | None = None
     min_len: float | None = None
     max_len: float | None = None
-    pad_before: float = 3
-    pad_after: float = 3
-    max_clips: str = "5"
-    auto_save: bool = False
-    auto_score: int = 80
+    pad_before: float | None = None
+    pad_after: float | None = None
+    max_clips: str | None = None
+    auto_save: bool | None = None
+    auto_score: int | None = None
 
 
 class CandidatePatch(BaseModel):
@@ -146,6 +165,13 @@ class EditBody(BaseModel):
     bgm_path: str = ""
     require_bgm: bool = False
     preset_name: str = ""
+    edit_keep: str = ""
+    edit_avoid: str = ""
+    edit_mood: str = ""
+    edit_people: str = ""
+    edit_scenes: str = ""
+    edit_length: str = ""
+    edit_style: str = ""
 
 
 class BlueprintBody(BaseModel):
@@ -182,7 +208,7 @@ def presets() -> dict[str, Any]:
 
 @app.post("/api/presets")
 def create_preset(body: PresetBody) -> dict[str, Any]:
-    saved = db.save_preset(body.model_dump())
+    saved = db.save_preset(body.model_dump(exclude_unset=True))
     return {"preset": saved}
 
 
@@ -227,6 +253,26 @@ def job_detail(job_id: str) -> dict[str, Any]:
     return snap
 
 
+@app.post("/api/jobs/{job_id}/cancel")
+def stop_job(job_id: str) -> dict[str, Any]:
+    if not db.get_job(job_id):
+        raise HTTPException(status_code=404, detail="작업을 찾지 못했습니다.")
+    try:
+        return {"job": cancel_job(job_id)}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/{job_id}/retry-failed")
+def retry_failed_job(job_id: str) -> dict[str, Any]:
+    if not db.get_job(job_id):
+        raise HTTPException(status_code=404, detail="작업을 찾지 못했습니다.")
+    try:
+        return {"job": retry_failed(job_id)}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/jobs/{job_id}/events")
 async def job_events(job_id: str):
     if not db.get_job(job_id):
@@ -240,7 +286,7 @@ async def job_events(job_id: str):
             if payload != last:
                 yield f"data: {payload}\n\n"
                 last = payload
-            if snap and snap.get("status") in {"done", "failed", "review"}:
+            if snap and snap.get("status") in {"done", "failed", "review", "cancelled"}:
                 yield f"data: {payload}\n\n"
                 break
             await asyncio.sleep(1)

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { HelpTip } from "@/components/HelpTip";
 import { api } from "@/lib/api";
 
 type NasPathInfo = {
@@ -56,17 +57,13 @@ export function NasPathSettings({ onSaved }: Props) {
 
   return (
     <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-      <h2 className="mb-2 text-lg font-semibold">NAS 저장 위치</h2>
-      <p className="mb-2 text-sm text-slate-300">
+      <h2 className="mb-2 text-lg font-semibold">
+        NAS 저장 위치
+        <HelpTip text="기본 저장 폴더 아래에 프로젝트마다 폴더를 따로 만듭니다. Tailscale 이름이나 100.x 주소도 됩니다." />
+      </h2>
+      <p className="mb-3 text-sm text-slate-300">
         지금 위치: {info?.entered_path || "아직 없음"}
         {info?.path && info.path !== info.entered_path ? ` → 맥에서 여는 폴더: ${info.path}` : ""}
-      </p>
-      <p className="mb-3 text-sm text-slate-300">
-        {info?.folder_rule ||
-          "기본 저장 폴더 아래에 프로젝트마다 폴더를 따로 만듭니다. 파일은 그 프로젝트 폴더 안에만 둡니다."}
-      </p>
-      <p className="mb-3 text-sm text-slate-400">
-        나중에 바꿀 수 있습니다. Tailscale 이름이나 100.x 주소도 됩니다. 예: diskstation218/video/Smart Clip
       </p>
       <div className="flex flex-col gap-2 sm:flex-row">
         <input

@@ -18,6 +18,7 @@ from .fcpxml_stage2 import snap_to_beat, write_stage2_fcpxml
 from .keys import stage2_key_errors
 from .nas import require_nas
 from .nas_library import resolve_source_folder, scan_folder, to_mac_path
+from .direction import edit_direction_text
 from .photo_motion import make_photo_clip
 from .style import analyze_reference
 from .youtube import download_temp_preview
@@ -85,7 +86,7 @@ def _run_job(job_id: str) -> None:
             ref_path = str(download_temp_preview(options["reference_url"], work))
         if ref_path:
             db.add_progress(job_id, None, "reference", 25, "레퍼런스 스타일을 읽는 중입니다.")
-            blueprint = analyze_reference(Path(ref_path))
+            blueprint = analyze_reference(Path(ref_path), edit_direction_text(options))
             db.save_blueprint(options.get("preset_name") or "레퍼런스", str(ref_path), blueprint)
 
         timeline: list[dict] = []
@@ -96,7 +97,7 @@ def _run_job(job_id: str) -> None:
             for idx, photo in ranked:
                 dest = clips_dir / f"photo_{idx+1:02d}.mp4"
                 important = idx < settings.max_veo_photos
-                make_photo_clip(Path(photo), dest, photo_mode, important)
+                make_photo_clip(Path(photo), dest, photo_mode, important, edit_direction_text(options))
                 timeline.append({"path": str(dest), "name": dest.name, "duration": 4.0, "reason": "사진 영상화"})
         for video in scan["videos"]:
             timeline.append({"path": video, "name": Path(video).name, "duration": _duration(Path(video)), "reason": "원본 영상"})
@@ -105,9 +106,16 @@ def _run_job(job_id: str) -> None:
             raise RuntimeError("편집할 영상이나 사진이 없습니다. 폴더를 다시 골라 주세요.")
 
         db.add_progress(job_id, None, "story", 55, "스토리보드와 자막 문구를 만드는 중입니다.")
+        direction = edit_direction_text(options)
+        story_user = (
+            f"폴더 종류 {scan['kind']}, 영상 {scan['video_count']}개, 사진 {scan['photo_count']}개, "
+            f"청사진 {json.dumps(blueprint, ensure_ascii=False)}"
+        )
+        if direction:
+            story_user += f"\n\n사용자 편집 방향:\n{direction}"
         story = ask_openai(
             "영상 편집 스토리보드를 JSON으로만 답하세요. 형식: {\"opening\":\"오프닝 문구\",\"captions\":[{\"text\":\"자막\",\"start\":0,\"duration\":2}],\"music_prompt\":\"음악 문구\",\"camera_prompt\":\"카메라 문구\"}",
-            f"폴더 종류 {scan['kind']}, 영상 {scan['video_count']}개, 사진 {scan['photo_count']}개, 청사진 {json.dumps(blueprint, ensure_ascii=False)}",
+            story_user,
         )
 
         music = None
@@ -116,6 +124,8 @@ def _run_job(job_id: str) -> None:
         if bgm_mode == "generate":
             db.add_progress(job_id, None, "bgm", 65, "배경음악 후보를 만드는 중입니다.")
             prompt = story.get("music_prompt") or blueprint.get("mood") or "잔잔한 시네마틱 배경음악"
+            if direction:
+                prompt = f"{prompt}\n편집 방향:\n{direction}"
             for i in range(3):
                 dest = bgm_dir / f"lyria_{i+1}.wav"
                 generate_lyria(prompt, int(target_sec), dest)

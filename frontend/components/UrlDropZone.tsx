@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { registerPlugin } from "@capacitor/core";
+import { HelpTip } from "@/components/HelpTip";
 import { canUseDesktopDrop, isNativeApp } from "@/lib/api";
 import { extractYoutubeUrls, NO_YOUTUBE_ERROR } from "@/lib/urls";
 
@@ -47,12 +48,7 @@ export function UrlDropZone({ value, onChange, onError }: Props) {
   async function readFiles(files: FileList | File[]) {
     const chunks: string[] = [];
     for (const file of Array.from(files)) {
-      const name = file.name.toLowerCase();
-      if (name.endsWith(".txt") || name.endsWith(".csv") || file.type.startsWith("text/") || !file.type) {
-        chunks.push(await file.text());
-      } else {
-        chunks.push(await file.text().catch(() => ""));
-      }
+      chunks.push(await file.text().catch(() => ""));
     }
     applyText(chunks.join("\n"));
   }
@@ -65,18 +61,20 @@ export function UrlDropZone({ value, onChange, onError }: Props) {
       await readFiles(dt.files);
       return;
     }
-    const text = dt.getData("text/uri-list") || dt.getData("text/plain") || dt.getData("text");
-    applyText(text);
+    applyText(dt.getData("text/uri-list") || dt.getData("text/plain") || dt.getData("text"));
   }
 
   async function pasteClipboard() {
     try {
-      const text = await navigator.clipboard.readText();
-      applyText(text);
+      applyText(await navigator.clipboard.readText());
     } catch {
       onError("클립보드를 읽지 못했습니다. 입력칸에 직접 붙여 넣어 주세요.");
     }
   }
+
+  const help = desktopDrop
+    ? "주소 하나, 재생목록, 여러 줄을 넣을 수 있습니다. 주소나 글자 파일을 끌어다 놓아도 됩니다."
+    : "주소 하나, 재생목록, 여러 줄을 넣을 수 있습니다. 파일 고르기와 다른 앱의 공유·열기도 됩니다.";
 
   const textarea = (
     <textarea
@@ -92,30 +90,33 @@ export function UrlDropZone({ value, onChange, onError }: Props) {
           onChange(urls.join("\n"));
         }
       }}
-      rows={7}
-      placeholder="https://www.youtube.com/watch?v=...&#10;https://www.youtube.com/playlist?list=..."
-      className="min-h-40 w-full resize-y rounded-lg bg-[#0d1426] p-3 text-base outline-none"
+      rows={5}
+      placeholder="유튜브 주소 또는 재생목록"
+      className="min-h-28 w-full resize-y rounded-lg bg-[#0b0f17] p-2 text-sm outline-none"
     />
   );
 
   return (
-    <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-      <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-        <h2 className="text-lg font-semibold">유튜브 주소</h2>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="rounded-lg bg-[#243154] px-3 py-2 text-sm" onClick={pasteClipboard}>
+    <section className="studio-card p-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold">
+          유튜브 주소
+          <HelpTip text={help} />
+        </h2>
+        <div className="flex items-center gap-1">
+          <button type="button" className="rounded-md border border-[var(--line)] px-2 py-1 text-xs" onClick={pasteClipboard} aria-label="붙여넣기" title="붙여넣기">
             붙여넣기
           </button>
-          <button type="button" className="rounded-lg bg-[#243154] px-3 py-2 text-sm" onClick={() => onChange("")}>
+          <button type="button" className="rounded-md border border-[var(--line)] px-2 py-1 text-xs" onClick={() => onChange("")} aria-label="지우기" title="지우기">
             지우기
           </button>
           {native ? (
-            <button type="button" className="rounded-lg bg-[#243154] px-3 py-2 text-sm" onClick={pickNativeFile}>
-              주소 파일 고르기
+            <button type="button" className="rounded-md border border-[var(--line)] px-2 py-1 text-xs" onClick={pickNativeFile}>
+              파일
             </button>
           ) : (
-            <label className="relative cursor-pointer rounded-lg bg-[#243154] px-3 py-2 text-sm">
-              주소 파일 고르기
+            <label className="relative cursor-pointer rounded-md border border-[var(--line)] px-2 py-1 text-xs">
+              파일
               <input
                 type="file"
                 accept=".txt,.csv,text/plain,text/csv"
@@ -129,11 +130,6 @@ export function UrlDropZone({ value, onChange, onError }: Props) {
           )}
         </div>
       </div>
-      <p className="mb-3 text-sm text-slate-300">
-        {desktopDrop
-          ? "주소 하나, 재생목록, 여러 줄을 직접 치거나 붙여 넣을 수 있습니다. 주소나 글자 파일(.txt, .csv)을 끌어다 놓아도 됩니다."
-          : "주소 하나, 재생목록, 여러 줄을 직접 치거나 붙여 넣을 수 있습니다. 파일 고르기와 다른 앱의 공유·열기도 됩니다."}
-      </p>
       {desktopDrop ? (
         <div
           onDragEnter={(e) => {
@@ -146,10 +142,9 @@ export function UrlDropZone({ value, onChange, onError }: Props) {
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
-          className={`rounded-xl border-2 border-dashed p-2 ${dragging ? "border-[var(--accent)] bg-[#1b2744]" : "border-[var(--line)]"}`}
+          className={`rounded-xl border border-dashed p-1 ${dragging ? "border-[var(--accent)]" : "border-[var(--line)]"}`}
         >
           {textarea}
-          <p className="px-1 pt-2 text-sm text-slate-400">여기로 주소나 파일을 끌어다 놓으세요.</p>
         </div>
       ) : (
         textarea

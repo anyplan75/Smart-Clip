@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .config import settings, ensure_data_dirs
+from .direction import PRESET_TEXT_FIELDS
 
 _lock = threading.RLock()
 
@@ -165,9 +166,18 @@ def init_db() -> None:
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 80, ?)""",
                         (str(uuid.uuid4()), name, criteria, mode, mn, mx, pb, pa, mc, _now()),
                     )
+            _ensure_preset_columns(conn)
             conn.commit()
         finally:
             conn.close()
+
+
+def _ensure_preset_columns(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({PRESETS})")}
+    for column in PRESET_TEXT_FIELDS:
+        if column == "criteria" or column in existing:
+            continue
+        conn.execute(f"ALTER TABLE {PRESETS} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -408,30 +418,40 @@ def save_preset(payload: dict[str, Any]) -> dict[str, Any]:
     with _lock:
         conn = connect()
         try:
-            existing = conn.execute(f"SELECT id FROM {PRESETS} WHERE id=?", (preset_id,)).fetchone()
+            _ensure_preset_columns(conn)
+            existing_row = conn.execute(f"SELECT * FROM {PRESETS} WHERE id=?", (preset_id,)).fetchone()
+            existing = dict(existing_row) if existing_row else {}
+            merged = dict(existing)
+            for key, value in payload.items():
+                if value is not None:
+                    merged[key] = value
+            text_values = [str(merged.get(column) or "") for column in PRESET_TEXT_FIELDS]
             values = (
-                payload["name"],
-                payload["criteria"],
-                payload["mode"],
-                payload.get("min_len"),
-                payload.get("max_len"),
-                payload.get("pad_before", 3),
-                payload.get("pad_after", 3),
-                str(payload.get("max_clips", "5")),
-                1 if payload.get("auto_save") else 0,
-                int(payload.get("auto_score") or 80),
+                merged.get("name") or payload.get("name") or "",
+                *text_values,
+                merged.get("mode") or "speech",
+                merged.get("min_len"),
+                merged.get("max_len"),
+                merged.get("pad_before", 3),
+                merged.get("pad_after", 3),
+                str(merged.get("max_clips", "5")),
+                1 if merged.get("auto_save") else 0,
+                int(merged.get("auto_score") or 80),
             )
+            text_assign = ", ".join(f"{column}=?" for column in PRESET_TEXT_FIELDS)
+            text_columns = ", ".join(PRESET_TEXT_FIELDS)
+            placeholders = ", ".join("?" for _ in PRESET_TEXT_FIELDS)
             if existing:
                 conn.execute(
-                    f"""UPDATE {PRESETS} SET name=?, criteria=?, mode=?, min_len=?, max_len=?, pad_before=?, pad_after=?,
+                    f"""UPDATE {PRESETS} SET name=?, {text_assign}, mode=?, min_len=?, max_len=?, pad_before=?, pad_after=?,
                         max_clips=?, auto_save=?, auto_score=? WHERE id=?""",
                     values + (preset_id,),
                 )
             else:
                 conn.execute(
                     f"""INSERT INTO {PRESETS}
-                        (id, name, criteria, mode, min_len, max_len, pad_before, pad_after, max_clips, auto_save, auto_score, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (id, name, {text_columns}, mode, min_len, max_len, pad_before, pad_after, max_clips, auto_save, auto_score, created_at)
+                        VALUES (?, ?, {placeholders}, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (preset_id,) + values + (_now(),),
                 )
             conn.commit()
@@ -457,10 +477,19 @@ def job_snapshot(job_id: str) -> dict[str, Any] | None:
         return None
     job["urls"] = json.loads(job.pop("urls_json"))
     job["settings"] = json.loads(job.pop("settings_json"))
-    job["videos"] = list_videos(job_id)
+    videos = list_videos(job_id)
+    from .errors import short_error
+
+    for video in videos:
+        video["error_short"] = short_error(video.get("error"))
+    job["videos"] = videos
     job["candidates"] = list_candidates(job_id)
-    job["errors"] = list_errors(job_id)
+    errors = list_errors(job_id)
+    for item in errors:
+        item["message_short"] = short_error(item.get("message"))
+    job["errors"] = errors
     job["progress"] = latest_progress(job_id)
+    job["excluded_count"] = int((job["settings"] or {}).get("excluded_count") or 0)
     return job
 
 

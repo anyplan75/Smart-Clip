@@ -11,7 +11,7 @@ from .keys import gemini_ready
 from .scenes import detect_scenes
 
 
-def analyze_reference(video_path: Path) -> dict:
+def analyze_reference(video_path: Path, direction: str = "") -> dict:
     ready = gemini_ready()
     if not ready["configured"]:
         raise RuntimeError(ready["error"])
@@ -29,6 +29,8 @@ def analyze_reference(video_path: Path) -> dict:
         "\"mood\":\"짧은 분위기\",\"bpm\":숫자}\n"
         f"장면 수: {len(scenes)}\n평균 컷 길이: {avg_cut:.2f}초\n측정 BPM: {beats.get('bpm')}\n"
     )
+    if direction.strip():
+        prompt += f"\n사용자 편집 방향:\n{direction.strip()}\n"
     gemini = ask_gemini_json(prompt)
     return {
         "scene_count": len(scenes),

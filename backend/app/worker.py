@@ -12,9 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import db
+from .cancel import bind_job, clear_cancelled, is_cancelled, mark_cancelled, raise_if_cancelled, reset_job
 from .config import settings
 from .extract import extract_range
 from .filenames import clip_filename, default_folder_name, project_folder_name, sanitize_name, unique_project_dir
+from .direction import extract_direction_text
 from .gemini import ask_segments
 from .keys import gemini_ready
 from .nas import require_nas
@@ -52,6 +54,8 @@ def _loop() -> None:
         try:
             jobs = [j for j in db.list_jobs(50) if j["status"] in {"queued", "expanding", "analyzing"}]
             for job in reversed(jobs):
+                if is_cancelled(job["id"]) or job["status"] == "cancelled":
+                    continue
                 if job["status"] == "queued":
                     db.update_job(job["id"], status="expanding")
                     _expand_job(job["id"])
@@ -69,22 +73,49 @@ def _expand_job(job_id: str) -> None:
         return
     urls = json.loads(job["urls_json"])
     db.add_progress(job_id, None, "expanding", 3, "재생목록을 펼치는 중입니다.")
+    token = bind_job(job_id)
     try:
-        title, videos = expand_urls(urls)
-        db.update_job(job_id, title=title, status="analyzing")
+        raise_if_cancelled()
+        title, videos, excluded = expand_urls(urls)
+        settings_obj = json.loads(job["settings_json"])
+        settings_obj["excluded_count"] = excluded
+        if not videos:
+            db.update_job(
+                job_id,
+                title=title,
+                status="failed",
+                settings_json=json.dumps(settings_obj, ensure_ascii=False),
+                message=f"볼 수 있는 영상이 없습니다. 제외 {excluded}개.",
+            )
+            return
+        db.update_job(
+            job_id,
+            title=title,
+            status="analyzing",
+            settings_json=json.dumps(settings_obj, ensure_ascii=False),
+        )
         existing = db.list_videos(job_id)
         if not existing:
             for idx, video in enumerate(videos, start=1):
                 db.add_video(job_id, video["url"], idx, video.get("title"), video.get("video_id"), video.get("duration"))
-        db.add_progress(job_id, None, "analyzing", 8, f"영상 {len(videos)}개를 분석 대기열에 넣었습니다.")
+        note = f"영상 {len(videos)}개를 분석 대기열에 넣었습니다."
+        if excluded:
+            note += f" 제외 {excluded}개."
+        db.add_progress(job_id, None, "analyzing", 8, note)
+        db.update_job(job_id, message=note)
     except Exception as exc:  # noqa: BLE001
+        if is_cancelled(job_id) or "작업을 중단했습니다" in str(exc):
+            db.update_job(job_id, status="cancelled", message="작업을 중단했습니다.")
+            return
         db.add_error(f"재생목록을 펼치지 못했습니다: {exc}", job_id)
         db.update_job(job_id, status="failed", message="재생목록을 펼치지 못했습니다.")
+    finally:
+        reset_job(token)
 
 
 def _analyze_job(job_id: str) -> None:
     job = db.get_job(job_id)
-    if not job or job["status"] not in {"analyzing", "expanding"}:
+    if not job or job["status"] not in {"analyzing", "expanding"} or is_cancelled(job_id):
         return
     videos = db.list_videos(job_id)
     if not videos:
@@ -123,19 +154,30 @@ def _process_video(job_id: str, video_row_id: str) -> None:
     video = db.get_video(video_row_id)
     if not job or not video:
         return
+    if is_cancelled(job_id) or job["status"] == "cancelled":
+        db.update_video(video_row_id, status="cancelled", error="작업을 중단했습니다.")
+        return
     settings_obj = json.loads(job["settings_json"])
     attempts = int(video.get("attempts") or 0) + 1
     db.update_video(video_row_id, attempts=attempts, status="running")
     work = settings.tmp_dir / job_id / video_row_id
     work.mkdir(parents=True, exist_ok=True)
+    token = bind_job(job_id)
     # 영상마다 요청이 몰리지 않게 3~6초를 쉽니다.
     time.sleep(random.uniform(3, 6))
     try:
+        raise_if_cancelled()
         _analyze_one(job_id, video, settings_obj, work)
+        if is_cancelled(job_id):
+            db.update_video(video_row_id, status="cancelled", error="작업을 중단했습니다.")
+            return
         db.update_video(video_row_id, status="analyzed", error=None)
         db.add_progress(job_id, video_row_id, "analyzed", 70, f"{video.get('title') or '영상'} 분석을 마쳤습니다.")
     except Exception as exc:  # noqa: BLE001
         message = str(exc)
+        if is_cancelled(job_id) or "작업을 중단했습니다" in message:
+            db.update_video(video_row_id, status="cancelled", error="작업을 중단했습니다.")
+            return
         db.add_error(f"{video.get('title') or video['url']}: {message}", job_id, video_row_id)
         # 처음 실패 후 두 번 더 시도합니다.
         if attempts < 3:
@@ -145,6 +187,7 @@ def _process_video(job_id: str, video_row_id: str) -> None:
             db.update_video(video_row_id, status="failed", error=message)
             db.add_progress(job_id, video_row_id, "failed", 40, "이 영상은 건너뛰고 다음으로 갑니다.")
     finally:
+        reset_job(token)
         _cleanup_keep_thumbs(work)
 
 
@@ -196,7 +239,7 @@ def _analyze_one(job_id: str, video: dict, settings_obj: dict, work: Path) -> No
     db.add_progress(job_id, video["id"], "gemini", 60, "기준으로 핵심 구간을 고르는 중입니다.")
     raw = ask_segments(
         mode=mode,
-        criteria=settings_obj.get("criteria") or "",
+        criteria=extract_direction_text(settings_obj),
         duration=duration or 1,
         caption_text=captions_to_prompt(cues),
         scenes=scenes,
@@ -255,6 +298,34 @@ def _cleanup_keep_thumbs(work: Path) -> None:
     # 분석용 임시 파일은 지우고, 검토용 작은 사진은 thumbs 폴더에 둡니다.
     if work.exists():
         shutil.rmtree(work, ignore_errors=True)
+
+
+def cancel_job(job_id: str) -> dict:
+    job = db.get_job(job_id)
+    if not job:
+        raise RuntimeError("작업을 찾지 못했습니다.")
+    mark_cancelled(job_id)
+    for video in db.list_videos(job_id):
+        if video["status"] in {"queued", "retry", "running"}:
+            db.update_video(video["id"], status="cancelled", error="작업을 중단했습니다.")
+    db.update_job(job_id, status="cancelled", message="작업을 중단했습니다.")
+    db.add_progress(job_id, None, "cancelled", 100, "작업을 중단했습니다.")
+    return db.job_snapshot(job_id) or {"id": job_id, "status": "cancelled"}
+
+
+def retry_failed(job_id: str) -> dict:
+    job = db.get_job(job_id)
+    if not job:
+        raise RuntimeError("작업을 찾지 못했습니다.")
+    failed = [video for video in db.list_videos(job_id) if video["status"] in {"failed", "cancelled"}]
+    if not failed:
+        raise RuntimeError("다시 시도할 실패 영상이 없습니다.")
+    clear_cancelled(job_id)
+    for video in failed:
+        db.update_video(video["id"], status="queued", attempts=0, error=None)
+    db.update_job(job_id, status="analyzing", message=f"실패한 영상 {len(failed)}개를 다시 대기열에 넣었습니다.")
+    db.add_progress(job_id, None, "analyzing", 8, f"실패한 영상 {len(failed)}개를 다시 시도합니다.")
+    return db.job_snapshot(job_id) or {"id": job_id, "status": "analyzing"}
 
 
 def save_selected(job_id: str, selected_ids: list[str] | None = None, auto: bool = False) -> dict:

@@ -54,6 +54,19 @@ export type Preset = {
   id: string;
   name: string;
   criteria: string;
+  keep_notes?: string;
+  avoid_notes?: string;
+  mood_notes?: string;
+  people_notes?: string;
+  scene_notes?: string;
+  length_notes?: string;
+  edit_keep?: string;
+  edit_avoid?: string;
+  edit_mood?: string;
+  edit_people?: string;
+  edit_scenes?: string;
+  edit_length?: string;
+  edit_style?: string;
   mode: string;
   min_len: number | null;
   max_len: number | null;
@@ -84,10 +97,11 @@ export type Job = {
   title: string | null;
   message: string | null;
   output_dir: string | null;
-  videos: { id: string; title: string; status: string; error: string | null }[];
+  videos: { id: string; title: string; status: string; error: string | null; error_short?: string }[];
   candidates: Candidate[];
-  errors: { message: string }[];
-  progress: { percent: number; message: string; stage: string } | null;
+  errors: { message: string; message_short?: string }[];
+  progress: { percent: number; message: string; stage: string; video_row_id?: string | null } | null;
+  excluded_count?: number;
 };
 
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
