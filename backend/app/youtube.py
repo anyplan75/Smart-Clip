@@ -11,7 +11,6 @@ from typing import Any
 from yt_dlp import YoutubeDL
 
 from .cancel import raise_if_cancelled, register_proc, unregister_proc, ydl_progress_hook
-from .config import settings
 from .cookie_settings import resolved_cookie_choice
 
 
@@ -22,7 +21,7 @@ def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]], int]:
     excluded = 0
     for url in urls:
         raise_if_cancelled()
-        info = _extract(url, download=False)
+        info = _extract_playlist(url)
         if not info:
             continue
         if info.get("_type") == "playlist" or info.get("entries"):
@@ -46,7 +45,7 @@ def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]], int]:
                     {
                         "url": webpage,
                         "video_id": vid,
-                        "title": (entry.get("title") or "").strip(),
+                        "title": playlist_entry_title(entry),
                         "duration": entry.get("duration"),
                     }
                 )
@@ -61,12 +60,12 @@ def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]], int]:
                 continue
             seen.add(key)
             if title == "playlist":
-                title = info.get("title") or title
+                title = playlist_entry_title(info) or title
             videos.append(
                 {
                     "url": webpage,
                     "video_id": vid,
-                    "title": (info.get("title") or "").strip() or "제목없음",
+                    "title": playlist_entry_title(info) or url,
                     "duration": info.get("duration"),
                 }
             )
@@ -77,21 +76,29 @@ def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]], int]:
     return title, videos, excluded
 
 
+def playlist_entry_title(entry: dict[str, Any] | None) -> str:
+    """제목이 비면 fulltitle, 그것도 없으면 영상 id를 보여 줍니다."""
+    if not entry:
+        return ""
+    for key in ("title", "fulltitle"):
+        value = str(entry.get(key) or "").strip()
+        if value and value.lower() not in {"na", "n/a", "none", "null"}:
+            return value
+    return str(entry.get("id") or "").strip()
+
+
 def skip_playlist_entry(entry: dict[str, Any] | None) -> bool:
+    """삭제·비공개 영상만 대기열에서 뺍니다. 제목이 없어도 id가 있으면 남깁니다."""
     if not entry:
         return True
-    title = str(entry.get("title") or "").strip()
+    title = str(entry.get("title") or entry.get("fulltitle") or "").strip()
     lowered = title.lower()
     availability = str(entry.get("availability") or "").strip().lower()
-    if availability in {"private", "premium_only", "subscriber_only"}:
-        return True
-    if not title or lowered in {"untitled", "제목없음", "제목 없음"}:
+    if availability == "private":
         return True
     markers = (
         "[private video]",
         "[deleted video]",
-        "private video",
-        "deleted video",
         "비공개 동영상",
         "삭제된 동영상",
     )
@@ -149,6 +156,25 @@ def cookie_file() -> Path | None:
     return path
 
 
+def playlist_ydl_opts() -> dict[str, Any]:
+    """재생목록은 영상마다 깊게 읽지 않고, 지금 쿠키 설정을 그대로 씁니다."""
+    opts = ydl_base_opts()
+    opts.update(
+        {
+            "skip_download": True,
+            "extract_flat": "in_playlist",
+            "noplaylist": False,
+            "ignore_no_formats_error": True,
+        }
+    )
+    return opts
+
+
+def _extract_playlist(url: str) -> dict | None:
+    with YoutubeDL(playlist_ydl_opts()) as ydl:
+        return ydl.extract_info(url, download=False)
+
+
 def _extract(url: str, download: bool, opts: dict | None = None) -> dict | None:
     ydl_opts = ydl_base_opts()
     ydl_opts.update(
@@ -170,7 +196,7 @@ def _extract(url: str, download: bool, opts: dict | None = None) -> dict | None:
 def fetch_metadata(url: str) -> dict[str, Any]:
     info = _extract(url, download=False, opts={"extract_flat": False, "noplaylist": True}) or {}
     return {
-        "title": info.get("title") or "제목없음",
+        "title": playlist_entry_title(info) or "제목없음",
         "video_id": info.get("id"),
         "duration": float(info.get("duration") or 0),
         "webpage_url": info.get("webpage_url") or url,

@@ -198,7 +198,12 @@ def _analyze_one(job_id: str, video: dict, settings_obj: dict, work: Path) -> No
     db.add_progress(job_id, video["id"], "meta", 15, "영상 정보를 읽는 중입니다.")
     meta = fetch_metadata(video["url"])
     duration = float(meta.get("duration") or video.get("duration") or 0) or 0
-    title = meta.get("title") or video.get("title") or "제목없음"
+    meta_title = str(meta.get("title") or "").strip()
+    stored_title = str(video.get("title") or "").strip()
+    if meta_title and meta_title != "제목없음":
+        title = meta_title
+    else:
+        title = stored_title or meta_title or "제목없음"
     db.update_video(video["id"], title=title, video_id=meta.get("video_id"), duration=duration)
     mode = settings_obj.get("mode") or "speech"
     cues = []
