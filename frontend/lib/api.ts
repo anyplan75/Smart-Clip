@@ -4,6 +4,8 @@ export type NasStatus = {
   writable: boolean;
   free_bytes: number | null;
   path: string | null;
+  entered_path?: string | null;
+  folder_rule?: string;
   error: string | null;
 };
 

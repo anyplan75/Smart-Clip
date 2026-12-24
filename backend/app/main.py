@@ -20,6 +20,14 @@ from .hardware import detect_hardware
 from .keys import gemini_ready
 from .nas import nas_status, system_status
 from .nas_library import list_nas_folders, resolve_source_folder, scan_folder
+from .nas_path import (
+    DEFAULT_ENTERED_PATH,
+    FOLDER_RULE,
+    entered_nas_path,
+    override_file,
+    resolve_nas_path,
+    save_entered_nas_path,
+)
 from .stage2_worker import start_stage2_worker
 from .urls import extract_youtube_urls
 from .worker import save_selected, start_worker
@@ -43,6 +51,8 @@ async def access_hook(request: Request, call_next):
 @app.on_event("startup")
 def on_startup() -> None:
     ensure_data_dirs()
+    if not override_file().exists():
+        save_entered_nas_path(entered_nas_path() or DEFAULT_ENTERED_PATH)
     db.init_db()
     start_worker()
     start_stage2_worker()
@@ -99,6 +109,10 @@ class SaveBody(BaseModel):
 
 class ScanBody(BaseModel):
     folder: str = ""
+
+
+class NasPathBody(BaseModel):
+    path: str = ""
 
 
 class EditBody(BaseModel):
@@ -266,6 +280,30 @@ def save_job(job_id: str, body: SaveBody) -> dict[str, Any]:
 @app.get("/api/hardware")
 def hardware() -> dict:
     return detect_hardware()
+
+
+@app.get("/api/nas/path")
+def get_nas_path() -> dict:
+    entered = entered_nas_path()
+    resolved = resolve_nas_path(entered)
+    status = nas_status()
+    return {
+        "entered_path": entered,
+        "path": status.get("path") or resolved.get("resolved"),
+        "writable": status.get("writable"),
+        "connected": status.get("connected"),
+        "error": status.get("error"),
+        "folder_rule": FOLDER_RULE,
+    }
+
+
+@app.post("/api/nas/path")
+def set_nas_path(body: NasPathBody) -> dict:
+    try:
+        save_entered_nas_path(body.path)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return get_nas_path()
 
 
 @app.get("/api/nas/folders")

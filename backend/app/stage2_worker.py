@@ -69,6 +69,7 @@ def _run_job(job_id: str) -> None:
         key_errors = stage2_key_errors(options)
         if key_errors:
             raise RuntimeError(" ".join(key_errors))
+        # 자동편집 결과는 고른 프로젝트 폴더 안에만 둡니다.
         out_dir = folder
         clips_dir = out_dir / "_generated_clips"
         bgm_dir = out_dir / "_generated_bgm"

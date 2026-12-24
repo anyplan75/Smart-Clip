@@ -14,7 +14,7 @@
 ## 빠른 실행
 
 1. `.env.example`을 복사해 `.env`를 만듭니다.
-2. `.env`에 `GEMINI_API_KEY`와 `NAS_OUTPUT_PATH`를 넣습니다.
+2. `.env`에 `GEMINI_API_KEY`와 `NAS_OUTPUT_PATH`를 넣습니다. 기본 위치는 `smb://diskstation218/video/Smart Clip`이고, 화면에서도 바꿀 수 있습니다. 그 아래에는 프로젝트마다 폴더를 따로 만듭니다.
 3. 백엔드와 화면을 각각 켭니다. (`AGENTS.md` 참고)
 4. 브라우저에서 `http://127.0.0.1:3000`을 엽니다.
 

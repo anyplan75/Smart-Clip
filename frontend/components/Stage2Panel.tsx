@@ -176,7 +176,9 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
     <div className="flex flex-col gap-4">
       <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
         <h2 className="mb-2 text-lg font-semibold">NAS 폴더</h2>
-        <p className="mb-3 text-sm text-slate-300">편집할 폴더를 고르면 영상과 사진 개수를 셉니다. 1단계에서 만든 클립은 다시 세지 않습니다.</p>
+        <p className="mb-3 text-sm text-slate-300">
+          프로젝트 폴더를 고르면 영상과 사진 개수를 셉니다. 1단계에서 만든 클립은 다시 세지 않습니다. 결과는 그 프로젝트 폴더 안에만 저장합니다.
+        </p>
         <select value={folder} onChange={(e) => setFolder(e.target.value)} className="w-full rounded-lg bg-[#0d1426] px-3 py-2">
           <option value="">폴더를 고르세요</option>
           {folders.map((item) => (

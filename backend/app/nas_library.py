@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .config import settings
 from .nas import require_nas
+from .nas_path import current_resolved_path
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".raw", ".dng", ".cr2", ".nef", ".arw"}
@@ -80,16 +81,7 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
 def list_nas_folders() -> dict:
     root = require_nas()
     folders = []
-    root_scan = scan_folder(root)
-    folders.append(
-        {
-            "name": root.name or "NAS",
-            "path": str(root),
-            "video_count": root_scan["video_count"],
-            "photo_count": root_scan["photo_count"],
-            "kind": root_scan["kind"],
-        }
-    )
+    # 기본 폴더(Smart Clip) 바로 아래는 프로젝트 폴더만 보여 줍니다.
     for item in sorted(root.iterdir()):
         if not item.is_dir() or item.name.startswith(".") or item.name in SKIP_DIRS:
             continue
@@ -109,8 +101,13 @@ def list_nas_folders() -> dict:
 def resolve_source_folder(raw: str) -> Path:
     root = require_nas()
     if not raw:
-        raise RuntimeError("편집할 NAS 폴더를 골라 주세요.")
-    return _safe_under(root, Path(raw))
+        raise RuntimeError("편집할 프로젝트 폴더를 골라 주세요.")
+    folder = _safe_under(root, Path(raw))
+    if folder == root.resolve():
+        raise RuntimeError("Smart Clip 기본 폴더가 아니라, 그 안의 프로젝트 폴더를 골라 주세요.")
+    if folder.parent != root.resolve():
+        raise RuntimeError("프로젝트 폴더는 Smart Clip 바로 아래에서 골라 주세요.")
+    return folder
 
 
 def resolve_upload_path(raw: str) -> Path:
@@ -118,7 +115,8 @@ def resolve_upload_path(raw: str) -> Path:
 
 
 def to_mac_path(path: str) -> str:
-    nas = settings.nas_output_path.rstrip("/")
+    current = current_resolved_path()
+    nas = str(current).rstrip("/") if current else settings.nas_output_path.rstrip("/")
     mount = settings.mac_nas_mount_path.rstrip("/")
     if nas and mount and path.startswith(nas):
         return mount + path[len(nas) :]

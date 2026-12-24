@@ -9,61 +9,72 @@ from pathlib import Path
 
 from .config import settings
 from .keys import anthropic_ready, gemini_ready, openai_ready
+from .nas_path import FOLDER_RULE, entered_nas_path, resolve_nas_path
 
 
 def nas_status() -> dict:
-    path = settings.nas_output_path
-    if not path:
-        return {
-            "configured": False,
-            "connected": False,
-            "writable": False,
-            "free_bytes": None,
-            "path": None,
-            "error": "NAS 저장 경로(NAS_OUTPUT_PATH)가 없습니다. .env 파일에 실제 폴더 경로를 넣어 주세요.",
-        }
+    entered = entered_nas_path()
+    resolved = resolve_nas_path(entered)
+    path = resolved.get("resolved") or ""
+    base = {
+        "configured": bool(entered),
+        "connected": False,
+        "writable": False,
+        "free_bytes": None,
+        "path": path or None,
+        "entered_path": entered or None,
+        "folder_rule": FOLDER_RULE,
+        "error": resolved.get("error"),
+    }
+    if not entered:
+        base["error"] = "NAS 저장 위치가 없습니다. 화면에서 저장 폴더를 넣어 주세요."
+        return base
+    if not path or not resolved.get("parent_ready"):
+        return base
     folder = Path(path)
+    parent = folder.parent
+    # 공유가 붙어 있을 때만 Smart Clip 폴더를 만듭니다. 맥 디스크에 가짜 NAS 폴더를 만들지 않습니다.
+    if str(folder).startswith("/Volumes/"):
+        share_root = Path("/Volumes") / folder.relative_to("/Volumes").parts[0]
+        if not share_root.exists() or not os.path.ismount(share_root):
+            base["error"] = "NAS 영상 공유가 맥에 연결되어 있지 않습니다. Tailscale을 켠 뒤 Finder에서 video 공유에 로그인해 주세요."
+            return base
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        if not folder.exists():
+            if not parent.exists():
+                base["error"] = "NAS 상위 폴더가 없습니다. 영상 공유가 연결됐는지 확인해 주세요."
+                return base
+            folder.mkdir(parents=False, exist_ok=True)
     except OSError:
-        return {
-            "configured": True,
-            "connected": False,
-            "writable": False,
-            "free_bytes": None,
-            "path": path,
-            "error": "NAS 폴더에 연결하지 못했습니다. 맥에서 NAS가 연결됐는지, Tailscale로 NAS에 닿는지 확인해 주세요.",
-        }
+        base["error"] = "NAS 폴더에 연결하지 못했습니다. 맥에서 NAS가 연결됐는지, Tailscale로 NAS에 닿는지 확인해 주세요."
+        return base
     probe = folder / ".smartclip_write_test"
     try:
         probe.write_text("ok", encoding="utf-8")
         probe.unlink(missing_ok=True)
         usage = shutil.disk_usage(folder)
-        return {
-            "configured": True,
-            "connected": True,
-            "writable": True,
-            "free_bytes": int(usage.free),
-            "total_bytes": int(usage.total),
-            "path": path,
-            "error": None,
-        }
+        base.update(
+            {
+                "connected": True,
+                "writable": True,
+                "free_bytes": int(usage.free),
+                "total_bytes": int(usage.total),
+                "path": str(folder),
+                "error": None,
+            }
+        )
+        return base
     except OSError:
-        return {
-            "configured": True,
-            "connected": folder.exists(),
-            "writable": False,
-            "free_bytes": None,
-            "path": path,
-            "error": "NAS 폴더에 글을 쓸 수 없습니다. 권한과 연결 상태를 확인해 주세요.",
-        }
+        base["connected"] = folder.exists()
+        base["error"] = "NAS 폴더에 글을 쓸 수 없습니다. 권한과 연결 상태를 확인해 주세요."
+        return base
 
 
 def require_nas() -> Path:
     status = nas_status()
     if not status["writable"]:
         raise RuntimeError(status["error"] or "NAS에 저장할 수 없습니다.")
-    return Path(settings.nas_output_path)
+    return Path(status["path"])
 
 
 def system_status() -> dict:
@@ -82,4 +93,5 @@ def system_status() -> dict:
         "concurrency": settings.worker_concurrency,
         "max_veo_photos": settings.max_veo_photos,
         "public_server_url": settings.public_server_url or None,
+        "folder_rule": FOLDER_RULE,
     }

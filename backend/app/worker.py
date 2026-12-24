@@ -13,7 +13,7 @@ from pathlib import Path
 from . import db
 from .config import settings
 from .extract import extract_range
-from .filenames import clip_filename, default_folder_name, sanitize_name
+from .filenames import clip_filename, default_folder_name, project_folder_name, sanitize_name, unique_project_dir
 from .gemini import ask_segments
 from .keys import gemini_ready
 from .nas import require_nas
@@ -260,8 +260,20 @@ def save_selected(job_id: str, selected_ids: list[str] | None = None, auto: bool
         raise RuntimeError("작업을 찾지 못했습니다.")
     nas_root = require_nas()
     settings_obj = json.loads(job["settings_json"])
-    folder = (settings_obj.get("nas_subfolder") or "").strip() or default_folder_name(job.get("title") or "playlist")
-    out_dir = nas_root / sanitize_name(folder, default_folder_name(job.get("title") or "playlist"))
+    existing = (job.get("output_dir") or "").strip()
+    if existing:
+        out_dir = Path(existing)
+        try:
+            out_dir.resolve().relative_to(nas_root.resolve())
+        except ValueError as exc:
+            raise RuntimeError("이전 저장 폴더가 지금 NAS 위치 밖에 있습니다. 저장 위치를 확인해 주세요.") from exc
+        if out_dir.resolve() == nas_root.resolve():
+            raise RuntimeError("기본 저장 폴더에 바로 저장하지 않습니다. 프로젝트 폴더를 다시 만들어 주세요.")
+    else:
+        folder = project_folder_name(settings_obj.get("nas_subfolder") or "", job.get("title") or "playlist")
+        # 같은 프로젝트 이름이 있으면 _2를 붙입니다. 기본 폴더에 파일을 바로 두지 않습니다.
+        preferred = nas_root / sanitize_name(folder, default_folder_name(job.get("title") or "playlist"))
+        out_dir = preferred if not preferred.exists() else unique_project_dir(nas_root, folder)
     out_dir.mkdir(parents=True, exist_ok=True)
     db.update_job(job_id, status="extracting", output_dir=str(out_dir), message="NAS에 저장하는 중입니다.")
     candidates = db.list_candidates(job_id)

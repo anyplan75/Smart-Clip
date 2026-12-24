@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { NasPathSettings } from "@/components/NasPathSettings";
 import { NativeBridge } from "@/components/NativeBridge";
 import { ServerSettings } from "@/components/ServerSettings";
 import { Stage2Panel } from "@/components/Stage2Panel";
@@ -273,6 +274,9 @@ export default function HomePage() {
             </span>
           </p>
           <p>남은 공간: {formatBytes(status?.nas.free_bytes ?? null)}</p>
+          <p className="mt-1 max-w-xs break-all text-slate-300">
+            저장 위치: {status?.nas.entered_path || status?.nas.path || "아직 없음"}
+          </p>
         </div>
       </header>
 
@@ -292,6 +296,14 @@ export default function HomePage() {
         onSaved={(url) => {
           setServerUrlState(url);
           setError("");
+        }}
+      />
+
+      <NasPathSettings
+        onSaved={() => {
+          api<SystemStatus>("/api/status")
+            .then(setStatus)
+            .catch(() => undefined);
         }}
       />
 
@@ -435,7 +447,7 @@ export default function HomePage() {
             FCP7 XML 타임라인 만들기
           </label>
           <label className="block text-sm">
-            NAS 안 폴더 이름 (비우면 날짜_재생목록제목)
+            프로젝트 폴더 이름 (비우면 날짜_프로젝트이름). 파일은 이 폴더 안에만 저장합니다.
             <input value={nasSubfolder} onChange={(e) => setNasSubfolder(e.target.value)} className="mt-1 w-full rounded-lg bg-[#0d1426] px-3 py-2" />
           </label>
         </div>
