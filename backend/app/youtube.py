@@ -1,0 +1,283 @@
+# Copyright (c) 2026 Smart-Clip. All Rights Reserved.
+"""유튜브 재생목록을 펼치고, 자막·저화질 임시 파일·구간 다운로드를 담당합니다."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from yt_dlp import YoutubeDL
+
+
+def expand_urls(urls: list[str]) -> tuple[str, list[dict[str, Any]]]:
+    videos: list[dict[str, Any]] = []
+    title = "playlist"
+    seen: set[str] = set()
+    for url in urls:
+        info = _extract(url, download=False)
+        if not info:
+            continue
+        if info.get("_type") == "playlist" or info.get("entries"):
+            title = info.get("title") or title
+            for entry in info.get("entries") or []:
+                if not entry:
+                    continue
+                vid = entry.get("id")
+                webpage = entry.get("url") or entry.get("webpage_url")
+                if vid and not str(webpage).startswith("http"):
+                    webpage = f"https://www.youtube.com/watch?v={vid}"
+                if not webpage:
+                    continue
+                key = vid or webpage
+                if key in seen:
+                    continue
+                seen.add(key)
+                videos.append(
+                    {
+                        "url": webpage,
+                        "video_id": vid,
+                        "title": entry.get("title") or "제목없음",
+                        "duration": entry.get("duration"),
+                    }
+                )
+        else:
+            vid = info.get("id")
+            webpage = info.get("webpage_url") or url
+            key = vid or webpage
+            if key in seen:
+                continue
+            seen.add(key)
+            if title == "playlist":
+                title = info.get("title") or title
+            videos.append(
+                {
+                    "url": webpage,
+                    "video_id": vid,
+                    "title": info.get("title") or "제목없음",
+                    "duration": info.get("duration"),
+                }
+            )
+    if not videos:
+        # 펼치기에 실패해도 원래 주소는 대기열에 남겨 재시도할 수 있게 합니다.
+        for url in urls:
+            videos.append({"url": url, "video_id": None, "title": url, "duration": None})
+    return title, videos
+
+
+def _extract(url: str, download: bool, opts: dict | None = None) -> dict | None:
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": not download,
+        "extract_flat": "in_playlist" if not download else False,
+        "noplaylist": False,
+    }
+    if opts:
+        ydl_opts.update(opts)
+    with YoutubeDL(ydl_opts) as ydl:
+        return ydl.extract_info(url, download=download)
+
+
+def fetch_metadata(url: str) -> dict[str, Any]:
+    info = _extract(url, download=False, opts={"extract_flat": False, "noplaylist": True}) or {}
+    return {
+        "title": info.get("title") or "제목없음",
+        "video_id": info.get("id"),
+        "duration": float(info.get("duration") or 0),
+        "webpage_url": info.get("webpage_url") or url,
+        "subtitles": info.get("subtitles") or {},
+        "automatic_captions": info.get("automatic_captions") or {},
+        "raw": info,
+    }
+
+
+def download_captions(url: str, dest_dir: Path) -> list[dict[str, Any]]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    outtmpl = str(dest_dir / "caption")
+    opts = {
+        "skip_download": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": ["ko", "ko-KR", "en", "en-US"],
+        "subtitlesformat": "vtt",
+        "outtmpl": outtmpl,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+    }
+    with YoutubeDL(opts) as ydl:
+        ydl.download([url])
+    cues: list[dict[str, Any]] = []
+    for path in sorted(dest_dir.glob("caption*.vtt")) + sorted(dest_dir.glob("*.vtt")):
+        cues = parse_vtt(path.read_text(encoding="utf-8", errors="ignore"))
+        if cues:
+            break
+    return cues
+
+
+def parse_vtt(text: str) -> list[dict[str, Any]]:
+    cues: list[dict[str, Any]] = []
+    block: list[str] = []
+
+    def flush() -> None:
+        if len(block) < 2:
+            return
+        time_line = next((line for line in block if "-->" in line), "")
+        if not time_line:
+            return
+        left, right = [p.strip() for p in time_line.split("-->")]
+        start = _vtt_time(left)
+        end = _vtt_time(right.split()[0])
+        payload = " ".join(
+            line.strip()
+            for line in block
+            if "-->" not in line and not line.strip().isdigit() and not line.startswith("WEBVTT")
+        )
+        payload = _strip_tags(payload)
+        if payload:
+            cues.append({"start": start, "end": end, "text": payload})
+
+    for line in text.splitlines():
+        if not line.strip():
+            flush()
+            block = []
+        else:
+            block.append(line)
+    flush()
+    # 같은 문장이 연속으로 나오면 하나로 합칩니다.
+    merged: list[dict[str, Any]] = []
+    for cue in cues:
+        if merged and merged[-1]["text"] == cue["text"]:
+            merged[-1]["end"] = cue["end"]
+        else:
+            merged.append(cue)
+    return merged
+
+
+def _vtt_time(value: str) -> float:
+    value = value.replace(",", ".")
+    parts = value.split(":")
+    parts = [float(p) for p in parts]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    return parts[0]
+
+
+def _strip_tags(text: str) -> str:
+    out = []
+    skip = False
+    for ch in text:
+        if ch == "<":
+            skip = True
+            continue
+        if ch == ">":
+            skip = False
+            continue
+        if not skip:
+            out.append(ch)
+    return " ".join("".join(out).split())
+
+
+def download_temp_preview(url: str, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    opts = {
+        "format": "bv*[height<=480][height>=360]+ba/b[height<=480]/best[height<=480]/best",
+        "outtmpl": str(dest),
+        "merge_output_format": "mp4",
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+    }
+    with YoutubeDL(opts) as ydl:
+        ydl.download([url])
+    found = _find_media(dest)
+    if not found:
+        raise RuntimeError("분석용 저화질 영상을 받지 못했습니다.")
+    return found
+
+
+def download_audio(url: str, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    opts = {
+        "format": "bestaudio/best",
+        "outtmpl": str(dest),
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "wav"}],
+    }
+    with YoutubeDL(opts) as ydl:
+        ydl.download([url])
+    wav = dest.with_suffix(".wav")
+    if wav.exists():
+        return wav
+    found = _find_media(dest)
+    if not found:
+        raise RuntimeError("받아쓰기용 소리를 받지 못했습니다.")
+    return found
+
+
+def download_section(url: str, start: float, end: float, dest: Path) -> Path:
+    """확인된 구간만 최고 화질로 받습니다. 전체 최고화질 파일은 받지 않습니다."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    section = f"*{_hms(start)}-{_hms(end)}"
+    cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "-f",
+        "bv*+ba/b",
+        "--download-sections",
+        section,
+        "--force-keyframes-at-cuts",
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        str(dest),
+        url,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError("구간 영상을 받지 못했습니다. 주소와 네트워크를 확인해 주세요.")
+    found = _find_media(dest)
+    if not found:
+        raise RuntimeError("받은 구간 파일을 찾지 못했습니다.")
+    return found
+
+
+def _hms(seconds: float) -> str:
+    total_ms = max(0, int(round(seconds * 1000)))
+    hours, rem = divmod(total_ms, 3600_000)
+    minutes, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}.{ms:03d}"
+
+
+def _find_media(dest: Path) -> Path | None:
+    if dest.exists():
+        return dest
+    stem = dest.with_suffix("")
+    for ext in (".mp4", ".mkv", ".webm", ".m4a", ".wav"):
+        candidate = Path(str(stem) + ext)
+        if candidate.exists():
+            return candidate
+    parent = dest.parent
+    matches = sorted(parent.glob(stem.name + ".*"))
+    return matches[0] if matches else None
+
+
+def captions_to_prompt(cues: list[dict[str, Any]], limit: int = 400) -> str:
+    lines = []
+    for cue in cues[:limit]:
+        lines.append(f"[{cue['start']:.2f}-{cue['end']:.2f}] {cue['text']}")
+    return "\n".join(lines)
+
+
+def youtube_thumb(video_id: str | None) -> str | None:
+    if not video_id:
+        return None
+    return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+
+

@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+:root {
+  --background: #0b1020;
+  --foreground: #e8eefc;
+  --card: #141b2e;
+  --line: #2a3654;
+  --accent: #6ea8ff;
+  --danger: #ff8a8a;
+  --ok: #7ddea0;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-sans);
+}
+
+html,
+body {
+  min-height: 100%;
+  background: var(--background);
+  color: var(--foreground);
+  color-scheme: dark;
+}
+
+body {
+  font-family: "Apple SD Gothic Neo", "Noto Sans KR", Pretendard, sans-serif;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}

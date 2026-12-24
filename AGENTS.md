@@ -1,0 +1,55 @@
+# Smart-Clip — 에이전트 안내
+
+유튜브 재생목록·영상에서 핵심 구간을 골라 NAS에 저장하는 앱입니다.
+작업 폴더: `/Users/anyplan/Dev/Smart-Clip`. GitHub: `anyplan75/Smart-Clip`.
+
+## 먼저 읽을 것
+
+- `작업인계.md`
+- `작업일지.md` 맨 위 2~3개
+- `전체구조안내서.md`는 필요한 절만
+
+## 실행
+
+로컬:
+
+```bash
+# 터미널 1
+cd backend
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+PYTHONPATH=. uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+# 터미널 2
+cd frontend
+npm install
+npm run dev
+```
+
+화면: `http://127.0.0.1:3000`
+
+도커:
+
+```bash
+cp .env.example .env
+# .env 에 GEMINI_API_KEY, NAS_HOST_PATH 를 넣습니다.
+docker compose up --build
+```
+
+맥·아이폰·아이패드 사파리에서 같은 주소로 열고, 홈 화면에 추가하면 앱처럼 씁니다.
+
+## 꼭 지킬 것
+
+- 비밀 값은 코드에 넣지 않습니다. 이름은 `GEMINI_API_KEY`, `NAS_OUTPUT_PATH`, `NAS_HOST_PATH` 입니다.
+- 분석·제미나이 질문 문구·저장 규칙은 `backend/` 에만 둡니다. `frontend/` 는 화면만 담당합니다.
+- 자료 이름 앞에는 `[Smart-Clip]_` 를 붙입니다.
+- `node_modules/`·`.next/`·`data/`·`.env` 는 커밋하지 않습니다.
+- 전역 앱 보호·서버 분리·배포 보안은 `.cursor/rules/app-protection.mdc`(Grok Build Master Rules)를 절대 규칙으로 따른다.
+- `GEMINI_API_KEY` 또는 NAS 경로가 없으면 가짜 성공을 보여 주지 말고 한국어 오류를 보여 줍니다.
+
+## 작업 방식
+
+- 시작: 이 파일 → `작업인계.md` → `작업일지.md` 맨 위.
+- 코딩은 `/Users/anyplan/Dev/Smart-Clip`에서만 합니다.
+- 구조가 바뀌면 `전체구조안내서.md`·인계·일지를 같이 고칩니다.

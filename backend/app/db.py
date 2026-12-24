@@ -1,0 +1,427 @@
+# Copyright (c) 2026 Smart-Clip. All Rights Reserved.
+"""SQLite에 대기열·진행·검토 후보·오류·프리셋을 저장합니다. 기기가 바뀌어도 상태가 남습니다."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from .config import settings, ensure_data_dirs
+
+_lock = threading.RLock()
+
+JOBS = '"[Smart-Clip]_jobs"'
+VIDEOS = '"[Smart-Clip]_videos"'
+CANDIDATES = '"[Smart-Clip]_candidates"'
+PRESETS = '"[Smart-Clip]_presets"'
+ERRORS = '"[Smart-Clip]_errors"'
+PROGRESS = '"[Smart-Clip]_progress"'
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def connect() -> sqlite3.Connection:
+    ensure_data_dirs()
+    conn = sqlite3.connect(settings.db_path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init_db() -> None:
+    with _lock:
+        conn = connect()
+        try:
+            conn.executescript(
+                f"""
+                CREATE TABLE IF NOT EXISTS {JOBS} (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    title TEXT,
+                    urls_json TEXT NOT NULL,
+                    settings_json TEXT NOT NULL,
+                    output_dir TEXT,
+                    message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {VIDEOS} (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    video_id TEXT,
+                    title TEXT,
+                    duration REAL,
+                    status TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    sort_index INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES {JOBS}(id)
+                );
+                CREATE TABLE IF NOT EXISTS {CANDIDATES} (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    video_row_id TEXT NOT NULL,
+                    start_sec REAL NOT NULL,
+                    end_sec REAL NOT NULL,
+                    score INTEGER NOT NULL,
+                    reason TEXT,
+                    captions TEXT,
+                    thumb_name TEXT,
+                    selected INTEGER NOT NULL DEFAULT 1,
+                    saved_path TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES {JOBS}(id)
+                );
+                CREATE TABLE IF NOT EXISTS {PRESETS} (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    criteria TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    min_len REAL,
+                    max_len REAL,
+                    pad_before REAL NOT NULL,
+                    pad_after REAL NOT NULL,
+                    max_clips TEXT NOT NULL,
+                    auto_save INTEGER NOT NULL DEFAULT 0,
+                    auto_score INTEGER NOT NULL DEFAULT 80,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {ERRORS} (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT,
+                    video_row_id TEXT,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {PROGRESS} (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    video_row_id TEXT,
+                    stage TEXT NOT NULL,
+                    percent INTEGER NOT NULL DEFAULT 0,
+                    message TEXT,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            count = conn.execute(f"SELECT COUNT(*) AS n FROM {PRESETS}").fetchone()["n"]
+            if count == 0:
+                seed = [
+                    ("말 하이라이트", "핵심 주장과 결론이 분명한 말 구간", "speech", 20, 90, 3, 3, "5"),
+                    ("장면 전환", "화면이 크게 바뀌거나 중요한 장면", "screen", 8, 40, 3, 3, "5"),
+                    ("혼합 요약", "말과 화면이 함께 중요한 구간", "mix", 15, 60, 3, 3, "5"),
+                ]
+                for name, criteria, mode, mn, mx, pb, pa, mc in seed:
+                    conn.execute(
+                        f"""INSERT INTO {PRESETS}
+                        (id, name, criteria, mode, min_len, max_len, pad_before, pad_after, max_clips, auto_save, auto_score, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 80, ?)""",
+                        (str(uuid.uuid4()), name, criteria, mode, mn, mx, pb, pa, mc, _now()),
+                    )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    return dict(row) if row is not None else None
+
+
+def create_job(urls: list[str], settings_obj: dict[str, Any], title: str | None = None) -> str:
+    job_id = str(uuid.uuid4())
+    now = _now()
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"""INSERT INTO {JOBS} (id, status, title, urls_json, settings_json, output_dir, message, created_at, updated_at)
+                    VALUES (?, 'queued', ?, ?, ?, NULL, '대기열에 넣었습니다.', ?, ?)""",
+                (job_id, title, json.dumps(urls, ensure_ascii=False), json.dumps(settings_obj, ensure_ascii=False), now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    add_progress(job_id, None, "queued", 0, "대기열에 넣었습니다.")
+    return job_id
+
+
+def update_job(job_id: str, **fields: Any) -> None:
+    if not fields:
+        return
+    fields["updated_at"] = _now()
+    keys = ", ".join(f"{k}=?" for k in fields)
+    values = list(fields.values()) + [job_id]
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {JOBS} SET {keys} WHERE id=?", values)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_job(job_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            row = conn.execute(f"SELECT * FROM {JOBS} WHERE id=?", (job_id,)).fetchone()
+            return _row(row)
+        finally:
+            conn.close()
+
+
+def list_jobs(limit: int = 20) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(f"SELECT * FROM {JOBS} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def add_video(job_id: str, url: str, sort_index: int, title: str | None = None, video_id: str | None = None, duration: float | None = None) -> str:
+    vid = str(uuid.uuid4())
+    now = _now()
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"""INSERT INTO {VIDEOS}
+                    (id, job_id, url, video_id, title, duration, status, attempts, error, sort_index, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, NULL, ?, ?, ?)""",
+                (vid, job_id, url, video_id, title, duration, sort_index, now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return vid
+
+
+def update_video(video_row_id: str, **fields: Any) -> None:
+    if not fields:
+        return
+    fields["updated_at"] = _now()
+    keys = ", ".join(f"{k}=?" for k in fields)
+    values = list(fields.values()) + [video_row_id]
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {VIDEOS} SET {keys} WHERE id=?", values)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def list_videos(job_id: str) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM {VIDEOS} WHERE job_id=? ORDER BY sort_index ASC, created_at ASC",
+                (job_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def get_video(video_row_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            return _row(conn.execute(f"SELECT * FROM {VIDEOS} WHERE id=?", (video_row_id,)).fetchone())
+        finally:
+            conn.close()
+
+
+def add_candidate(job_id: str, video_row_id: str, start: float, end: float, score: int, reason: str, captions: str, thumb_name: str | None) -> str:
+    cid = str(uuid.uuid4())
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"""INSERT INTO {CANDIDATES}
+                    (id, job_id, video_row_id, start_sec, end_sec, score, reason, captions, thumb_name, selected, saved_path, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?)""",
+                (cid, job_id, video_row_id, start, end, int(score), reason, captions, thumb_name, _now()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return cid
+
+
+def list_candidates(job_id: str) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(
+                f"""SELECT c.*, v.title AS video_title, v.url AS video_url, v.video_id AS youtube_id, v.duration AS video_duration
+                    FROM {CANDIDATES} c
+                    JOIN {VIDEOS} v ON v.id = c.video_row_id
+                    WHERE c.job_id=?
+                    ORDER BY c.score DESC, c.start_sec ASC""",
+                (job_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def update_candidate(candidate_id: str, **fields: Any) -> None:
+    if not fields:
+        return
+    keys = ", ".join(f"{k}=?" for k in fields)
+    values = list(fields.values()) + [candidate_id]
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {CANDIDATES} SET {keys} WHERE id=?", values)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_candidate(candidate_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            return _row(conn.execute(f"SELECT * FROM {CANDIDATES} WHERE id=?", (candidate_id,)).fetchone())
+        finally:
+            conn.close()
+
+
+def add_error(message: str, job_id: str | None = None, video_row_id: str | None = None) -> None:
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"INSERT INTO {ERRORS} (id, job_id, video_row_id, message, created_at) VALUES (?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), job_id, video_row_id, message, _now()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def list_errors(job_id: str) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM {ERRORS} WHERE job_id=? ORDER BY created_at ASC",
+                (job_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def add_progress(job_id: str, video_row_id: str | None, stage: str, percent: int, message: str) -> None:
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"INSERT INTO {PROGRESS} (id, job_id, video_row_id, stage, percent, message, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), job_id, video_row_id, stage, int(percent), message, _now()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    update_job(job_id, message=message)
+
+
+def latest_progress(job_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            return _row(
+                conn.execute(
+                    f"SELECT * FROM {PROGRESS} WHERE job_id=? ORDER BY created_at DESC LIMIT 1",
+                    (job_id,),
+                ).fetchone()
+            )
+        finally:
+            conn.close()
+
+
+def list_presets() -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(f"SELECT * FROM {PRESETS} ORDER BY created_at ASC").fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def save_preset(payload: dict[str, Any]) -> dict[str, Any]:
+    preset_id = payload.get("id") or str(uuid.uuid4())
+    with _lock:
+        conn = connect()
+        try:
+            existing = conn.execute(f"SELECT id FROM {PRESETS} WHERE id=?", (preset_id,)).fetchone()
+            values = (
+                payload["name"],
+                payload["criteria"],
+                payload["mode"],
+                payload.get("min_len"),
+                payload.get("max_len"),
+                payload.get("pad_before", 3),
+                payload.get("pad_after", 3),
+                str(payload.get("max_clips", "5")),
+                1 if payload.get("auto_save") else 0,
+                int(payload.get("auto_score") or 80),
+            )
+            if existing:
+                conn.execute(
+                    f"""UPDATE {PRESETS} SET name=?, criteria=?, mode=?, min_len=?, max_len=?, pad_before=?, pad_after=?,
+                        max_clips=?, auto_save=?, auto_score=? WHERE id=?""",
+                    values + (preset_id,),
+                )
+            else:
+                conn.execute(
+                    f"""INSERT INTO {PRESETS}
+                        (id, name, criteria, mode, min_len, max_len, pad_before, pad_after, max_clips, auto_save, auto_score, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (preset_id,) + values + (_now(),),
+                )
+            conn.commit()
+            row = conn.execute(f"SELECT * FROM {PRESETS} WHERE id=?", (preset_id,)).fetchone()
+            return dict(row)
+        finally:
+            conn.close()
+
+
+def delete_preset(preset_id: str) -> None:
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"DELETE FROM {PRESETS} WHERE id=?", (preset_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def job_snapshot(job_id: str) -> dict[str, Any] | None:
+    job = get_job(job_id)
+    if not job:
+        return None
+    job["urls"] = json.loads(job.pop("urls_json"))
+    job["settings"] = json.loads(job.pop("settings_json"))
+    job["videos"] = list_videos(job_id)
+    job["candidates"] = list_candidates(job_id)
+    job["errors"] = list_errors(job_id)
+    job["progress"] = latest_progress(job_id)
+    return job

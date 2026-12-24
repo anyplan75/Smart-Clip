@@ -1,0 +1,33 @@
+# 비밀 파일 — 절대 올리지 않음
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env.local
+*.pem
+secrets/
+
+# 실행 중 생기는 자료
+data/
+*.db
+*.db-wal
+*.db-shm
+backend/.venv/
+**/__pycache__/
+**/.pytest_cache/
+*.pyc
+backend/__pycache__/
+backend/**/__pycache__/
+backend/.pytest_cache/
+frontend/node_modules/
+frontend/.next/
+frontend/AGENTS.md
+frontend/CLAUDE.md
+frontend/out/
+frontend/dist/
+EXE/
+*.log
+.DS_Store
+.tmp/
+tmp/
+nas-output/

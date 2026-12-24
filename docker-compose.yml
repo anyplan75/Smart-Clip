@@ -1,0 +1,28 @@
+# Smart-Clip 실행 묶음. 비밀 값은 .env 에서만 읽습니다.
+services:
+  backend:
+    build: ./backend
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      NAS_OUTPUT_PATH: /nas
+    volumes:
+      - ./data:/data
+      - ${NAS_HOST_PATH:-./nas-output}:/nas
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend:8000
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped

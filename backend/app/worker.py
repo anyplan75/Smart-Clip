@@ -1,0 +1,326 @@
+# Copyright (c) 2026 Smart-Clip. All Rights Reserved.
+"""백그라운드에서 영상을 분석하고, 실패한 영상은 두 번 더 시도한 뒤 다음으로 넘어갑니다."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import db
+from .config import settings
+from .extract import extract_range
+from .filenames import clip_filename, default_folder_name, sanitize_name
+from .gemini import ask_segments
+from .nas import gemini_ready, require_nas
+from .scenes import detect_scenes, extract_frames, grab_thumb, scene_marks
+from .segments import refine_segments
+from .transcribe import transcribe_audio
+from .xml_export import write_fcp7_xml, write_fcpxml, write_summary
+from .youtube import (
+    captions_to_prompt,
+    download_audio,
+    download_captions,
+    download_temp_preview,
+    expand_urls,
+    fetch_metadata,
+)
+
+_started = False
+_start_lock = threading.Lock()
+_executor: ThreadPoolExecutor | None = None
+
+
+def start_worker() -> None:
+    global _started, _executor
+    with _start_lock:
+        if _started:
+            return
+        _executor = ThreadPoolExecutor(max_workers=settings.worker_concurrency, thread_name_prefix="smartclip")
+        thread = threading.Thread(target=_loop, name="smartclip-loop", daemon=True)
+        thread.start()
+        _started = True
+
+
+def _loop() -> None:
+    while True:
+        try:
+            jobs = [j for j in db.list_jobs(50) if j["status"] in {"queued", "expanding", "analyzing"}]
+            for job in reversed(jobs):
+                if job["status"] == "queued":
+                    db.update_job(job["id"], status="expanding")
+                    _expand_job(job["id"])
+                _analyze_job(job["id"])
+        except Exception as exc:  # noqa: BLE001
+            # 한 바퀴 오류로 일꾼이 죽지 않게 합니다.
+            time.sleep(1)
+            _ = exc
+        time.sleep(1.0)
+
+
+def _expand_job(job_id: str) -> None:
+    job = db.get_job(job_id)
+    if not job:
+        return
+    urls = json.loads(job["urls_json"])
+    db.add_progress(job_id, None, "expanding", 3, "재생목록을 펼치는 중입니다.")
+    try:
+        title, videos = expand_urls(urls)
+        db.update_job(job_id, title=title, status="analyzing")
+        existing = db.list_videos(job_id)
+        if not existing:
+            for idx, video in enumerate(videos, start=1):
+                db.add_video(job_id, video["url"], idx, video.get("title"), video.get("video_id"), video.get("duration"))
+        db.add_progress(job_id, None, "analyzing", 8, f"영상 {len(videos)}개를 분석 대기열에 넣었습니다.")
+    except Exception as exc:  # noqa: BLE001
+        db.add_error(f"재생목록을 펼치지 못했습니다: {exc}", job_id)
+        db.update_job(job_id, status="failed", message="재생목록을 펼치지 못했습니다.")
+
+
+def _analyze_job(job_id: str) -> None:
+    job = db.get_job(job_id)
+    if not job or job["status"] not in {"analyzing", "expanding"}:
+        return
+    videos = db.list_videos(job_id)
+    if not videos:
+        return
+    pending = [v for v in videos if v["status"] in {"queued", "retry"}]
+    running = [v for v in videos if v["status"] == "running"]
+    if pending and len(running) < settings.worker_concurrency and _executor:
+        for video in pending[: settings.worker_concurrency - len(running)]:
+            db.update_video(video["id"], status="running")
+            _executor.submit(_process_video, job_id, video["id"])
+        return
+    if pending or running:
+        return
+    settings_obj = json.loads(job["settings_json"])
+    failed = [v for v in videos if v["status"] == "failed"]
+    done = [v for v in videos if v["status"] in {"analyzed", "failed", "saved"}]
+    if len(done) < len(videos):
+        return
+    if settings_obj.get("auto_save"):
+        db.update_job(job_id, status="extracting", message="점수 기준을 넘는 구간을 저장하는 중입니다.")
+        try:
+            save_selected(job_id, auto=True)
+        except Exception as exc:  # noqa: BLE001
+            db.add_error(str(exc), job_id)
+            db.update_job(job_id, status="failed", message=str(exc))
+        return
+    msg = "검토 목록이 준비됐습니다."
+    if failed:
+        msg = f"검토 목록이 준비됐습니다. 실패한 영상 {len(failed)}개는 건너뛰었습니다."
+    db.update_job(job_id, status="review", message=msg)
+    db.add_progress(job_id, None, "review", 100, msg)
+
+
+def _process_video(job_id: str, video_row_id: str) -> None:
+    job = db.get_job(job_id)
+    video = db.get_video(video_row_id)
+    if not job or not video:
+        return
+    settings_obj = json.loads(job["settings_json"])
+    attempts = int(video.get("attempts") or 0) + 1
+    db.update_video(video_row_id, attempts=attempts, status="running")
+    work = settings.tmp_dir / job_id / video_row_id
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        _analyze_one(job_id, video, settings_obj, work)
+        db.update_video(video_row_id, status="analyzed", error=None)
+        db.add_progress(job_id, video_row_id, "analyzed", 70, f"{video.get('title') or '영상'} 분석을 마쳤습니다.")
+    except Exception as exc:  # noqa: BLE001
+        message = str(exc)
+        db.add_error(f"{video.get('title') or video['url']}: {message}", job_id, video_row_id)
+        # 처음 실패 후 두 번 더 시도합니다.
+        if attempts < 3:
+            db.update_video(video_row_id, status="retry", error=message)
+            db.add_progress(job_id, video_row_id, "retry", 40, f"다시 시도합니다 ({attempts}/3).")
+        else:
+            db.update_video(video_row_id, status="failed", error=message)
+            db.add_progress(job_id, video_row_id, "failed", 40, "이 영상은 건너뛰고 다음으로 갑니다.")
+    finally:
+        _cleanup_keep_thumbs(work)
+
+
+def _analyze_one(job_id: str, video: dict, settings_obj: dict, work: Path) -> None:
+    ready = gemini_ready()
+    if not ready["configured"]:
+        raise RuntimeError(ready["error"])
+    db.add_progress(job_id, video["id"], "meta", 15, "영상 정보를 읽는 중입니다.")
+    meta = fetch_metadata(video["url"])
+    duration = float(meta.get("duration") or video.get("duration") or 0) or 0
+    title = meta.get("title") or video.get("title") or "제목없음"
+    db.update_video(video["id"], title=title, video_id=meta.get("video_id"), duration=duration)
+    mode = settings_obj.get("mode") or "speech"
+    cues = []
+    preview_path = None
+    scenes: list[tuple[float, float]] = []
+    frames: list[Path] = []
+    marks: list[float] = []
+
+    if mode in {"speech", "mix"}:
+        db.add_progress(job_id, video["id"], "captions", 25, "자막을 찾는 중입니다.")
+        try:
+            cues = download_captions(video["url"], work / "subs")
+        except Exception:
+            cues = []
+        if not cues:
+            db.add_progress(job_id, video["id"], "whisper", 35, "자막이 없어 받아쓰기를 합니다.")
+            audio = download_audio(video["url"], work / "audio.wav")
+            cues = transcribe_audio(audio)
+
+    if mode in {"screen", "mix"}:
+        db.add_progress(job_id, video["id"], "preview", 40, "분석용 저화질 영상을 받는 중입니다.")
+        preview_path = download_temp_preview(video["url"], work / "preview.mp4")
+        db.add_progress(job_id, video["id"], "scenes", 50, "장면이 바뀌는 지점을 찾는 중입니다.")
+        scenes = detect_scenes(preview_path)
+        marks = scene_marks(scenes)
+        frames = extract_frames(preview_path, work / "frames", scenes)
+
+    if mode == "speech" and cues:
+        marks = []
+        for cue in cues:
+            marks.extend([cue["start"], cue["end"]])
+
+    if not duration and cues:
+        duration = max(cue["end"] for cue in cues)
+    if not duration and preview_path:
+        duration = scenes[-1][1] if scenes else 0
+
+    db.add_progress(job_id, video["id"], "gemini", 60, "기준으로 핵심 구간을 고르는 중입니다.")
+    raw = ask_segments(
+        mode=mode,
+        criteria=settings_obj.get("criteria") or "",
+        duration=duration or 1,
+        caption_text=captions_to_prompt(cues),
+        scenes=scenes,
+        frames=frames,
+    )
+    refined = refine_segments(
+        raw,
+        duration=duration or max((item["end"] for item in raw), default=1),
+        pad_before=float(settings_obj.get("pad_before", 3)),
+        pad_after=float(settings_obj.get("pad_after", 3)),
+        min_len=_num_or_none(settings_obj.get("min_len")),
+        max_len=_num_or_none(settings_obj.get("max_len")),
+        snap=bool(settings_obj.get("snap", True)),
+        marks=marks,
+        merge=bool(settings_obj.get("merge", True)),
+        skip_io=bool(settings_obj.get("skip_intro", True)),
+        max_clips=settings_obj.get("max_clips", "5"),
+    )
+    video_id = meta.get("video_id") or video.get("video_id")
+    for item in refined:
+        thumb_name = None
+        if preview_path:
+            thumb_file = settings.thumb_dir / f"{video['id']}_{int(item['start']*1000)}.jpg"
+            grabbed = grab_thumb(preview_path, (item["start"] + item["end"]) / 2, thumb_file)
+            if grabbed:
+                thumb_name = grabbed.name
+        if not item.get("captions") and cues:
+            item["captions"] = _captions_in_range(cues, item["start"], item["end"])
+        db.add_candidate(
+            job_id,
+            video["id"],
+            item["start"],
+            item["end"],
+            item["score"],
+            item["reason"],
+            item.get("captions") or "",
+            thumb_name or (video_id or ""),
+        )
+
+
+def _captions_in_range(cues: list[dict], start: float, end: float) -> str:
+    texts = [c["text"] for c in cues if c["end"] >= start and c["start"] <= end]
+    return " ".join(texts)[:500]
+
+
+def _num_or_none(value) -> float | None:
+    if value in (None, "", "unlimited", "무제한"):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _cleanup_keep_thumbs(work: Path) -> None:
+    # 분석용 임시 파일은 지우고, 검토용 작은 사진은 thumbs 폴더에 둡니다.
+    if work.exists():
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def save_selected(job_id: str, selected_ids: list[str] | None = None, auto: bool = False) -> dict:
+    job = db.get_job(job_id)
+    if not job:
+        raise RuntimeError("작업을 찾지 못했습니다.")
+    nas_root = require_nas()
+    settings_obj = json.loads(job["settings_json"])
+    folder = (settings_obj.get("nas_subfolder") or "").strip() or default_folder_name(job.get("title") or "playlist")
+    out_dir = nas_root / sanitize_name(folder, default_folder_name(job.get("title") or "playlist"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    db.update_job(job_id, status="extracting", output_dir=str(out_dir), message="NAS에 저장하는 중입니다.")
+    candidates = db.list_candidates(job_id)
+    threshold = int(settings_obj.get("auto_score") or 80)
+    chosen = []
+    for cand in candidates:
+        if auto:
+            if int(cand["score"]) < threshold:
+                continue
+        elif selected_ids is not None and cand["id"] not in selected_ids:
+            continue
+        elif not auto and selected_ids is None and not cand.get("selected"):
+            continue
+        chosen.append(cand)
+    chosen.sort(key=lambda c: (-int(c["score"]), c["start_sec"]))
+    saved = []
+    errors = [e["message"] for e in db.list_errors(job_id)]
+    encode_mode = settings_obj.get("encode") or "copy"
+    ext = "mov" if encode_mode == "prores" else "mp4"
+    videos = {v["id"]: v for v in db.list_videos(job_id)}
+    for index, cand in enumerate(chosen, start=1):
+        video = videos.get(cand["video_row_id"])
+        if not video:
+            continue
+        db.add_progress(job_id, video["id"], "extract", 80, f"{index}/{len(chosen)} 구간을 저장하는 중입니다.")
+        work = settings.tmp_dir / job_id / f"save_{cand['id']}"
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            name = clip_filename(index, int(cand["score"]), video.get("title") or "제목없음", cand["start_sec"], cand["end_sec"], ext)
+            dest = out_dir / name
+            extract_range(video["url"], float(cand["start_sec"]), float(cand["end_sec"]), work, dest, encode_mode)
+            db.update_candidate(cand["id"], saved_path=str(dest), selected=1)
+            saved.append(
+                {
+                    "path": str(dest),
+                    "name": dest.name,
+                    "score": int(cand["score"]),
+                    "reason": cand.get("reason") or "",
+                    "captions": cand.get("captions") or "",
+                    "start": float(cand["start_sec"]),
+                    "end": float(cand["end_sec"]),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            msg = f"저장 실패: {exc}"
+            db.add_error(msg, job_id, cand["video_row_id"])
+            errors.append(msg)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    title = job.get("title") or "Smart-Clip"
+    write_summary(out_dir / "summary.md", title, saved, errors)
+    if settings_obj.get("fcpxml"):
+        write_fcpxml(out_dir / "timeline.fcpxml", saved, title)
+    if settings_obj.get("fcp7xml"):
+        write_fcp7_xml(out_dir / "timeline.xml", saved, title)
+    # 작업 임시 폴더 정리
+    job_tmp = settings.tmp_dir / job_id
+    if job_tmp.exists():
+        shutil.rmtree(job_tmp, ignore_errors=True)
+    msg = f"저장을 마쳤습니다. 파일 {len(saved)}개."
+    db.update_job(job_id, status="done", message=msg)
+    db.add_progress(job_id, None, "done", 100, msg)
+    return {"saved": len(saved), "output_dir": str(out_dir), "files": [s["name"] for s in saved]}
