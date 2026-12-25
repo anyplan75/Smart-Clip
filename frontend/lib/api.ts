@@ -148,9 +148,6 @@ export type JobSummary = {
 };
 
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
-export const OPEN_JOB_KEY = "[Smart-Clip]_openJobId";
-
-const RUNNING_JOB = new Set(["queued", "expanding", "analyzing", "extracting"]);
 
 export function jobStatusLabel(status: string): string {
   if (status === "queued") return "대기";
@@ -162,21 +159,6 @@ export function jobStatusLabel(status: string): string {
   if (status === "failed") return "실패";
   if (status === "cancelled") return "중단";
   return status;
-}
-
-export function isRunningStatus(status: string): boolean {
-  return RUNNING_JOB.has(status);
-}
-
-export function getOpenJobId(): string {
-  if (typeof window === "undefined") return "";
-  return localStorage.getItem(OPEN_JOB_KEY) || "";
-}
-
-export function setOpenJobId(jobId: string) {
-  if (typeof window === "undefined") return;
-  if (jobId) localStorage.setItem(OPEN_JOB_KEY, jobId);
-  else localStorage.removeItem(OPEN_JOB_KEY);
 }
 
 export function summariesFromJobs(jobs: Job[], summaries?: JobSummary[]): JobSummary[] {
@@ -261,7 +243,7 @@ async function readError(res: Response): Promise<string> {
   } catch {
     /* 본문이 JSON이 아니면 아래 기본 문구를 씁니다. */
   }
-  return "요청을 처리하지 못했습니다. 서버가 켜져 있는지 확인해 주세요.";
+  return "요청을 처리하지 못했습니다. 잠시 뒤 다시 해 주세요.";
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {

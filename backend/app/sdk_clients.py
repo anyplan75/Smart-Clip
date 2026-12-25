@@ -20,8 +20,14 @@ def anthropic_client():
     return Anthropic(api_key=settings.anthropic_api_key, timeout=90.0)
 
 
+_gemini_client = None
+
+
 def gemini_client():
-    """현재 google-genai SDK가 받는 값만 넘깁니다."""
+    """현재 google-genai SDK가 받는 값만 넘깁니다. 요청 중에 연결이 닫히지 않게 붙잡아 둡니다."""
+    global _gemini_client
     from google import genai
 
-    return genai.Client(api_key=settings.gemini_api_key)
+    if _gemini_client is None:
+        _gemini_client = genai.Client(api_key=settings.gemini_api_key)
+    return _gemini_client

@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from app.cookie_settings import resolved_cookie_choice, save_cookie_settings
-from app.youtube import cookie_cli_args, cookie_file, ydl_base_opts
+from app.youtube import cookie_cli_args, cookie_file, korean_download_error, ydl_base_opts
 
 
 def test_sleep_interval_is_three_to_six(monkeypatch, tmp_path: Path):
@@ -72,3 +72,12 @@ def test_ui_off_disables_cookies(tmp_path: Path, monkeypatch):
     assert "cookiefile" not in ydl_base_opts()
     assert "cookiesfrombrowser" not in ydl_base_opts()
     assert cookie_cli_args() == []
+
+
+def test_format_error_becomes_korean():
+    message = korean_download_error(
+        "ERROR: [youtube] dbqjO-2Tw7c: Requested format is not available. Use --list-formats for a list of available formats"
+    )
+    assert "형식" in message
+    assert "서버가 켜져" not in message
+    assert "Requested format" not in message
