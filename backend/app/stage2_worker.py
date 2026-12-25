@@ -20,7 +20,9 @@ from .nas import require_nas
 from .nas_library import resolve_source_folder, scan_folder, to_mac_path
 from .direction import edit_direction_text
 from .photo_motion import make_photo_clip
-from .style import analyze_reference
+from .cancel import bind_job, raise_if_cancelled, reset_job
+from .reference_flow import get_or_analyze_style_card, load_folder_style_card
+from .style_card import edit_hint_for_stage2, legacy_blueprint
 from .youtube import download_temp_preview
 
 _started = False
@@ -62,6 +64,7 @@ def _run_job(job_id: str) -> None:
     options = json.loads(job["settings_json"])
     db.update_edit_job(job_id, status="working", message="자동편집을 시작합니다.")
     db.add_progress(job_id, None, "working", 5, "자동편집을 시작합니다.")
+    token = None
     try:
         require_nas()
         folder = resolve_source_folder(job["source_folder"])
@@ -77,17 +80,33 @@ def _run_job(job_id: str) -> None:
         clips_dir.mkdir(parents=True, exist_ok=True)
         bgm_dir.mkdir(parents=True, exist_ok=True)
 
-        blueprint = {}
-        ref_path = options.get("reference_path")
-        if options.get("reference_url"):
-            db.add_progress(job_id, None, "reference", 15, "레퍼런스 영상을 받는 중입니다.")
+        token = bind_job(job_id)
+        style_card = options.get("style_card") if isinstance(options.get("style_card"), dict) else None
+        if not style_card:
+            style_card = load_folder_style_card(folder)
+        ref_url = (options.get("reference_url") or "").strip()
+        ref_path = (options.get("reference_path") or "").strip()
+        if ref_url or ref_path:
+            db.add_progress(job_id, None, "reference", 15, "레퍼런스 스타일 카드를 준비하는 중입니다.")
             work = settings.tmp_dir / job_id
             work.mkdir(parents=True, exist_ok=True)
-            ref_path = str(download_temp_preview(options["reference_url"], work))
-        if ref_path:
-            db.add_progress(job_id, None, "reference", 25, "레퍼런스 스타일을 읽는 중입니다.")
-            blueprint = analyze_reference(Path(ref_path), edit_direction_text(options))
-            db.save_blueprint(options.get("preset_name") or "레퍼런스", str(ref_path), blueprint)
+            try:
+                raise_if_cancelled()
+                loaded = get_or_analyze_style_card(
+                    reference_url=ref_url,
+                    reference_path=ref_path,
+                    user_edit=options,
+                    overrides=options.get("style_card_overrides"),
+                    work=work,
+                )
+                style_card = loaded["style_card"]
+                options["style_card_id"] = loaded["style_card_id"]
+                options["style_card"] = style_card
+                db.update_edit_job(job_id, settings_json=json.dumps(options, ensure_ascii=False))
+            except Exception as exc:  # noqa: BLE001
+                reset_job(token)
+                raise RuntimeError(str(exc)) from exc
+        blueprint = legacy_blueprint(style_card)
 
         timeline: list[dict] = []
         photo_mode = options.get("photo_mode") or "kenburns"
@@ -107,12 +126,16 @@ def _run_job(job_id: str) -> None:
 
         db.add_progress(job_id, None, "story", 55, "스토리보드와 자막 문구를 만드는 중입니다.")
         direction = edit_direction_text(options)
+        clips_meta = scan.get("clips_meta") or []
         story_user = (
             f"폴더 종류 {scan['kind']}, 영상 {scan['video_count']}개, 사진 {scan['photo_count']}개, "
-            f"청사진 {json.dumps(blueprint, ensure_ascii=False)}"
+            f"청사진 {json.dumps(blueprint, ensure_ascii=False)}, 클립용도 {json.dumps(clips_meta, ensure_ascii=False)}"
         )
         if direction:
-            story_user += f"\n\n사용자 편집 방향:\n{direction}"
+            story_user += f"\n\n사용자 편집 방향 (최우선):\n{direction}"
+        edit_hint = edit_hint_for_stage2(style_card)
+        if edit_hint:
+            story_user += f"\n\n{edit_hint}"
         story = ask_openai(
             "영상 편집 스토리보드를 JSON으로만 답하세요. 형식: {\"opening\":\"오프닝 문구\",\"captions\":[{\"text\":\"자막\",\"start\":0,\"duration\":2}],\"music_prompt\":\"음악 문구\",\"camera_prompt\":\"카메라 문구\"}",
             story_user,
@@ -177,6 +200,8 @@ def _run_job(job_id: str) -> None:
     except Exception as exc:  # noqa: BLE001
         _fail(job_id, str(exc))
     finally:
+        if token is not None:
+            reset_job(token)
         work = settings.tmp_dir / job_id
         if work.exists():
             shutil.rmtree(work, ignore_errors=True)

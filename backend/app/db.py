@@ -167,6 +167,8 @@ def init_db() -> None:
                         (str(uuid.uuid4()), name, criteria, mode, mn, mx, pb, pa, mc, _now()),
                     )
             _ensure_preset_columns(conn)
+            _ensure_blueprint_columns(conn)
+            _ensure_candidate_columns(conn)
             conn.commit()
         finally:
             conn.close()
@@ -178,6 +180,20 @@ def _ensure_preset_columns(conn: sqlite3.Connection) -> None:
         if column == "criteria" or column in existing:
             continue
         conn.execute(f"ALTER TABLE {PRESETS} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+
+
+def _ensure_blueprint_columns(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({BLUEPRINTS})")}
+    if "fingerprint" not in existing:
+        conn.execute(f"ALTER TABLE {BLUEPRINTS} ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''")
+    if "analysis_version" not in existing:
+        conn.execute(f"ALTER TABLE {BLUEPRINTS} ADD COLUMN analysis_version TEXT NOT NULL DEFAULT ''")
+
+
+def _ensure_candidate_columns(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({CANDIDATES})")}
+    if "role" not in existing:
+        conn.execute(f"ALTER TABLE {CANDIDATES} ADD COLUMN role TEXT NOT NULL DEFAULT ''")
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -326,16 +342,26 @@ def get_video(video_row_id: str) -> dict[str, Any] | None:
             conn.close()
 
 
-def add_candidate(job_id: str, video_row_id: str, start: float, end: float, score: int, reason: str, captions: str, thumb_name: str | None) -> str:
+def add_candidate(
+    job_id: str,
+    video_row_id: str,
+    start: float,
+    end: float,
+    score: int,
+    reason: str,
+    captions: str,
+    thumb_name: str | None,
+    role: str = "",
+) -> str:
     cid = str(uuid.uuid4())
     with _lock:
         conn = connect()
         try:
             conn.execute(
                 f"""INSERT INTO {CANDIDATES}
-                    (id, job_id, video_row_id, start_sec, end_sec, score, reason, captions, thumb_name, selected, saved_path, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?)""",
-                (cid, job_id, video_row_id, start, end, int(score), reason, captions, thumb_name, _now()),
+                    (id, job_id, video_row_id, start_sec, end_sec, score, reason, captions, thumb_name, selected, saved_path, role, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)""",
+                (cid, job_id, video_row_id, start, end, int(score), reason, captions, thumb_name, role or "", _now()),
             )
             conn.commit()
         finally:
@@ -588,21 +614,68 @@ def list_edit_jobs(limit: int = 20) -> list[dict[str, Any]]:
 
 
 def save_blueprint(name: str, source: str, blueprint: dict[str, Any]) -> dict[str, Any]:
+    return save_style_card(name, source, "", "", blueprint)
+
+
+def save_style_card(
+    name: str,
+    source: str,
+    fingerprint: str,
+    analysis_version: str,
+    card: dict[str, Any],
+) -> dict[str, Any]:
     item_id = str(uuid.uuid4())
+    payload = json.dumps(card, ensure_ascii=False)
     with _lock:
         conn = connect()
         try:
             conn.execute(
-                f"INSERT INTO {BLUEPRINTS} (id, name, source, blueprint_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                (item_id, name, source, json.dumps(blueprint, ensure_ascii=False), _now()),
+                f"""INSERT INTO {BLUEPRINTS}
+                    (id, name, source, blueprint_json, fingerprint, analysis_version, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (item_id, name, source, payload, fingerprint or "", analysis_version or "", _now()),
             )
             conn.commit()
-            row = conn.execute(f"SELECT * FROM {BLUEPRINTS} WHERE id=?", (item_id,)).fetchone()
-            data = dict(row)
-            data["blueprint"] = json.loads(data.pop("blueprint_json"))
-            return data
+            return _style_card_row(conn.execute(f"SELECT * FROM {BLUEPRINTS} WHERE id=?", (item_id,)).fetchone())
         finally:
             conn.close()
+
+
+def find_style_card(fingerprint: str, analysis_version: str) -> dict[str, Any] | None:
+    if not fingerprint:
+        return None
+    with _lock:
+        conn = connect()
+        try:
+            row = conn.execute(
+                f"""SELECT * FROM {BLUEPRINTS}
+                    WHERE fingerprint=? AND analysis_version=?
+                    ORDER BY created_at DESC LIMIT 1""",
+                (fingerprint, analysis_version),
+            ).fetchone()
+            return _style_card_row(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_style_card(card_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            row = conn.execute(f"SELECT * FROM {BLUEPRINTS} WHERE id=?", (card_id,)).fetchone()
+            return _style_card_row(row) if row else None
+        finally:
+            conn.close()
+
+
+def _style_card_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    data = dict(row)
+    raw = json.loads(data.pop("blueprint_json"))
+    data["card"] = raw
+    data["blueprint"] = raw
+    return data
 
 
 def list_blueprints() -> list[dict[str, Any]]:

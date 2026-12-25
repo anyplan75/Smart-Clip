@@ -92,6 +92,24 @@ def skip_intro_outro(items: list[dict], duration: float, enabled: bool) -> list[
     return kept or items
 
 
+def align_segment_to_cues(start: float, end: float, cues: list[dict], nudge: float = 0.9) -> tuple[float, float]:
+    """말 한 덩어리 중간에서 자르지 않도록 자막 경계로 살짝 맞춥니다."""
+    if not cues:
+        return start, end
+    for cue in cues:
+        c0 = float(cue.get("start") or 0)
+        c1 = float(cue.get("end") or 0)
+        if c0 + 0.15 < start < c1 - 0.15:
+            start = max(0.0, c0)
+        if c0 + 0.15 < end < c1 - 0.15:
+            end = c1
+        if c1 - c0 > 2.0 and abs(start - c0) < nudge and end > c1:
+            start = c0
+    if end <= start:
+        return start, end
+    return start, end
+
+
 def pick_top(items: list[dict], max_clips: str | int | None) -> list[dict]:
     if max_clips in (None, "", "unlimited", "무제한"):
         return sorted(items, key=lambda x: x["score"], reverse=True)
@@ -118,11 +136,14 @@ def refine_segments(
     merge: bool,
     skip_io: bool,
     max_clips: str | int | None,
+    speech_cues: list[dict] | None = None,
 ) -> list[dict]:
     refined: list[dict] = []
     for item in raw:
         start = float(item.get("start") or 0)
         end = float(item.get("end") or 0)
+        if speech_cues:
+            start, end = align_segment_to_cues(start, end, speech_cues)
         start, end = apply_padding(start, end, duration, pad_before, pad_after)
         if snap and marks:
             start, end = snap_segment(start, end, marks, duration, 1.0)
@@ -137,6 +158,7 @@ def refine_segments(
                 "score": int(max(0, min(100, round(float(item.get("score") or 0))))),
                 "reason": str(item.get("reason") or "").strip() or "기준에 맞는 구간입니다.",
                 "captions": str(item.get("captions") or "").strip(),
+                "role": str(item.get("role") or "일반").strip() or "일반",
             }
         )
     if merge:

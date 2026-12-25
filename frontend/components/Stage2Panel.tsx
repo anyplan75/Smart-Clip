@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { registerPlugin } from "@capacitor/core";
 import { DirectionFields, EDIT_DIRECTION_FIELDS } from "@/components/DirectionFields";
+import { ReferencePanel } from "@/components/ReferencePanel";
 import { HelpTip } from "@/components/HelpTip";
 import {
   api,
@@ -14,6 +15,7 @@ import {
   isNativeApp,
   NasFolder,
   Preset,
+  StyleCardSections,
 } from "@/lib/api";
 
 const FilePick = registerPlugin<{
@@ -40,6 +42,9 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
   const [native, setNative] = useState(false);
   const [referenceUrl, setReferenceUrl] = useState("");
   const [referencePath, setReferencePath] = useState("");
+  const [styleCard, setStyleCard] = useState<Record<string, unknown> | null>(null);
+  const [styleCardId, setStyleCardId] = useState("");
+  const [styleCardSections, setStyleCardSections] = useState<StyleCardSections | null>(null);
   const [photoMode, setPhotoMode] = useState("mix");
   const [mismatch, setMismatch] = useState("blur");
   const [filmGrain, setFilmGrain] = useState(false);
@@ -96,9 +101,28 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
   useEffect(() => {
     if (!folder) return;
     api<FolderScan>("/api/nas/scan", { method: "POST", body: JSON.stringify({ folder }) })
-      .then(setScan)
+      .then((data) => {
+        setScan(data);
+        if (data.style_card) {
+          setStyleCard(data.style_card);
+          setStyleCardSections(data.style_card_sections || null);
+        }
+      })
       .catch((err) => onError(err instanceof Error ? err.message : "폴더를 세지 못했습니다."));
   }, [folder, onError]);
+
+  const editPayload = useMemo(
+    () => ({
+      edit_keep: editKeep,
+      edit_avoid: editAvoid,
+      edit_mood: editMood,
+      edit_people: editPeople,
+      edit_scenes: editScenes,
+      edit_length: editLength,
+      edit_style: editStyle,
+    }),
+    [editKeep, editAvoid, editMood, editPeople, editScenes, editLength, editStyle],
+  );
 
   useEffect(() => {
     if (!job?.id) return;
@@ -187,6 +211,10 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
       onError("편집할 NAS 폴더를 골라 주세요.");
       return;
     }
+    if ((referenceUrl.trim() || referencePath.trim()) && !styleCard && !scan?.style_card) {
+      onError("레퍼런스를 넣었다면 스타일 카드를 먼저 분석해 주세요.");
+      return;
+    }
     setBusy(true);
     try {
       const data = await api<{ job: EditJob }>("/api/stage2/jobs", {
@@ -219,6 +247,8 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
           edit_scenes: editScenes,
           edit_length: editLength,
           edit_style: editStyle,
+          style_card_id: styleCardId,
+          style_card: styleCard || scan?.style_card || {},
         }),
       });
       setJob(data.job);
@@ -254,50 +284,23 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
         <p className="mt-2 text-sm text-slate-300">{scanText}</p>
       </section>
 
-      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-        <h2 className="mb-2 text-lg font-semibold">
-          레퍼런스 스타일
-          <HelpTip text="원하는 편집 느낌의 영상 주소나 파일을 넣으면 컷 호흡과 분위기를 읽습니다." />
-        </h2>
-        <input
-          value={referenceUrl}
-          onChange={(e) => setReferenceUrl(e.target.value)}
-          placeholder="유튜브 주소"
-          className="mb-3 w-full rounded-lg bg-[#0d1426] px-3 py-2"
-        />
-        {desktopDrop ? (
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={onDropReference}
-            className="rounded-xl border-2 border-dashed border-[var(--line)] p-4 text-sm text-slate-300"
-          >
-            여기로 레퍼런스 MP4/MOV 파일을 끌어다 놓으세요.
-            {referencePath ? <p className="mt-2">고른 파일: {referencePath.split("/").pop()}</p> : null}
-          </div>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            <label className="relative cursor-pointer rounded-lg bg-[#243154] px-3 py-2 text-sm">
-              레퍼런스 파일 고르기
-              <input
-                type="file"
-                accept=".mp4,.mov,video/mp4,video/quicktime"
-                className="absolute inset-0 cursor-pointer opacity-0"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (file) setReferencePath(await uploadLocal(file));
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            {native ? (
-              <button type="button" className="rounded-lg bg-[#243154] px-3 py-2 text-sm" onClick={() => pickNative("reference")}>
-                앱에서 파일 고르기
-              </button>
-            ) : null}
-            {referencePath ? <p className="text-sm text-slate-300">고른 파일: {referencePath.split("/").pop()}</p> : null}
-          </div>
-        )}
-      </section>
+      <ReferencePanel
+        referenceUrl={referenceUrl}
+        referencePath={referencePath}
+        onReferenceUrl={setReferenceUrl}
+        onReferencePath={setReferencePath}
+        sections={styleCardSections}
+        onSections={setStyleCardSections}
+        styleCard={styleCard}
+        onStyleCard={setStyleCard}
+        styleCardId={styleCardId}
+        onStyleCardId={setStyleCardId}
+        extractPayload={{}}
+        editPayload={editPayload}
+        onError={onError}
+        allowDrop={desktopDrop}
+      />
+
 
       <DirectionFields
         title="편집 방향"

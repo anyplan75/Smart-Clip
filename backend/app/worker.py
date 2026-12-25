@@ -18,6 +18,7 @@ from .extract import extract_range
 from .filenames import clip_filename, default_folder_name, project_folder_name, sanitize_name, unique_project_dir
 from .direction import extract_direction_text
 from .gemini import ask_segments
+from .style_card import extract_hint_for_segments
 from .keys import gemini_ready
 from .nas import require_nas
 from .scenes import detect_scenes, extract_frames, grab_thumb, scene_marks
@@ -242,6 +243,7 @@ def _analyze_one(job_id: str, video: dict, settings_obj: dict, work: Path) -> No
         duration = scenes[-1][1] if scenes else 0
 
     db.add_progress(job_id, video["id"], "gemini", 60, "기준으로 핵심 구간을 고르는 중입니다.")
+    style_card = settings_obj.get("style_card")
     raw = ask_segments(
         mode=mode,
         criteria=extract_direction_text(settings_obj),
@@ -249,6 +251,7 @@ def _analyze_one(job_id: str, video: dict, settings_obj: dict, work: Path) -> No
         caption_text=captions_to_prompt(cues),
         scenes=scenes,
         frames=frames,
+        style_extract_hint=extract_hint_for_segments(style_card if isinstance(style_card, dict) else None),
     )
     refined = refine_segments(
         raw,
@@ -262,6 +265,7 @@ def _analyze_one(job_id: str, video: dict, settings_obj: dict, work: Path) -> No
         merge=bool(settings_obj.get("merge", True)),
         skip_io=bool(settings_obj.get("skip_intro", True)),
         max_clips=settings_obj.get("max_clips", "5"),
+        speech_cues=cues if mode in {"speech", "mix"} else None,
     )
     video_id = meta.get("video_id") or video.get("video_id")
     for item in refined:
@@ -282,6 +286,7 @@ def _analyze_one(job_id: str, video: dict, settings_obj: dict, work: Path) -> No
             item["reason"],
             item.get("captions") or "",
             thumb_name or (video_id or ""),
+            item.get("role") or "일반",
         )
 
 
@@ -369,6 +374,7 @@ def save_selected(job_id: str, selected_ids: list[str] | None = None, auto: bool
         chosen.append(cand)
     chosen.sort(key=lambda c: (-int(c["score"]), c["start_sec"]))
     saved = []
+    clips_meta: list[dict] = []
     errors = [e["message"] for e in db.list_errors(job_id)]
     encode_mode = settings_obj.get("encode") or "copy"
     ext = "mov" if encode_mode == "prores" else "mp4"
@@ -396,6 +402,14 @@ def save_selected(job_id: str, selected_ids: list[str] | None = None, auto: bool
                     "end": float(cand["end_sec"]),
                 }
             )
+            clips_meta.append(
+                {
+                    "path": dest.name,
+                    "role": cand.get("role") or "일반",
+                    "reason": cand.get("reason") or "",
+                    "score": int(cand["score"]),
+                }
+            )
         except Exception as exc:  # noqa: BLE001
             msg = f"저장 실패: {exc}"
             db.add_error(msg, job_id, cand["video_row_id"])
@@ -403,6 +417,17 @@ def save_selected(job_id: str, selected_ids: list[str] | None = None, auto: bool
         finally:
             shutil.rmtree(work, ignore_errors=True)
     title = job.get("title") or "Smart-Clip"
+    style_card = settings_obj.get("style_card")
+    if isinstance(style_card, dict) and style_card:
+        (out_dir / "[Smart-Clip]_style_card.json").write_text(
+            json.dumps(style_card, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    if clips_meta:
+        (out_dir / "[Smart-Clip]_clips_meta.json").write_text(
+            json.dumps(clips_meta, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
     write_summary(out_dir / "summary.md", title, saved, errors)
     if settings_obj.get("fcpxml"):
         write_fcpxml(out_dir / "timeline.fcpxml", saved, title)

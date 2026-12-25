@@ -31,6 +31,7 @@ from .nas_path import (
 )
 from .stage2_worker import start_stage2_worker
 from .urls import extract_youtube_urls
+from .reference_flow import get_or_analyze_style_card
 from .worker import cancel_job, retry_failed, save_selected, start_worker
 
 app = FastAPI(title="Smart-Clip", version="0.1.0")
@@ -88,6 +89,31 @@ class JobBody(BaseModel):
     fcpxml: bool = False
     fcp7xml: bool = False
     nas_subfolder: str = ""
+    reference_url: str = ""
+    reference_path: str = ""
+    style_card_id: str = ""
+    style_card: dict[str, Any] = Field(default_factory=dict)
+    style_card_sections: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReferenceAnalyzeBody(BaseModel):
+    reference_url: str = ""
+    reference_path: str = ""
+    criteria: str = ""
+    keep_notes: str = ""
+    avoid_notes: str = ""
+    mood_notes: str = ""
+    people_notes: str = ""
+    scene_notes: str = ""
+    length_notes: str = ""
+    edit_keep: str = ""
+    edit_avoid: str = ""
+    edit_mood: str = ""
+    edit_people: str = ""
+    edit_scenes: str = ""
+    edit_length: str = ""
+    edit_style: str = ""
+    style_card_overrides: dict[str, Any] = Field(default_factory=dict)
 
 
 class PresetBody(BaseModel):
@@ -172,6 +198,9 @@ class EditBody(BaseModel):
     edit_scenes: str = ""
     edit_length: str = ""
     edit_style: str = ""
+    style_card_id: str = ""
+    style_card: dict[str, Any] = Field(default_factory=dict)
+    style_card_overrides: dict[str, Any] = Field(default_factory=dict)
 
 
 class BlueprintBody(BaseModel):
@@ -231,6 +260,9 @@ def create_job(body: JobBody) -> dict[str, Any]:
         )
     if body.mode not in {"speech", "screen", "mix"}:
         raise HTTPException(status_code=400, detail="모드는 말 중심, 화면 중심, 혼합 중에서 골라 주세요.")
+    ref = (body.reference_url or "").strip() or (body.reference_path or "").strip()
+    if ref and not body.style_card:
+        raise HTTPException(status_code=400, detail="레퍼런스를 넣었다면 먼저 스타일 카드를 분석해 주세요.")
     job_id = db.create_job(urls, body.model_dump())
     return {"job_id": job_id, "job": db.job_snapshot(job_id)}
 
@@ -390,6 +422,49 @@ def nas_scan(body: ScanBody) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/reference/analyze")
+def analyze_reference(body: ReferenceAnalyzeBody) -> dict[str, Any]:
+    gemini = gemini_ready()
+    if not gemini["configured"]:
+        raise HTTPException(status_code=400, detail=gemini["error"])
+    if not (body.reference_url or "").strip() and not (body.reference_path or "").strip():
+        raise HTTPException(status_code=400, detail="레퍼런스 유튜브 주소나 파일을 넣어 주세요.")
+    user_extract = body.model_dump(
+        include={
+            "criteria",
+            "keep_notes",
+            "avoid_notes",
+            "mood_notes",
+            "people_notes",
+            "scene_notes",
+            "length_notes",
+        }
+    )
+    user_edit = body.model_dump(
+        include={
+            "edit_keep",
+            "edit_avoid",
+            "edit_mood",
+            "edit_people",
+            "edit_scenes",
+            "edit_length",
+            "edit_style",
+        }
+    )
+    try:
+        result = get_or_analyze_style_card(
+            reference_url=body.reference_url,
+            reference_path=body.reference_path,
+            user_extract=user_extract,
+            user_edit=user_edit,
+            overrides=body.style_card_overrides or None,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    result["reference_max_duration_sec"] = settings.reference_max_duration_sec
+    return result
+
+
 @app.post("/api/stage2/upload")
 async def stage2_upload(file: UploadFile = File(...)) -> dict:
     ensure_data_dirs()
@@ -416,7 +491,16 @@ def create_edit_job(body: EditBody) -> dict:
         scan = scan_folder(folder)
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    job_id = db.create_edit_job(str(folder), body.model_dump(), scan)
+    payload = body.model_dump()
+    ref = (payload.get("reference_url") or "").strip() or (payload.get("reference_path") or "").strip()
+    if ref and not payload.get("style_card") and not scan.get("style_card"):
+        raise HTTPException(
+            status_code=400,
+            detail="레퍼런스를 쓰려면 스타일 카드를 분석하거나, 1단계가 저장한 프로젝트 폴더를 고르세요.",
+        )
+    if scan.get("style_card") and not payload.get("style_card"):
+        payload["style_card"] = scan["style_card"]
+    job_id = db.create_edit_job(str(folder), payload, scan)
     return {"job_id": job_id, "job": db.edit_snapshot(job_id)}
 
 

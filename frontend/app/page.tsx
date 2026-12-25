@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { DirectionFields, EXTRACT_DIRECTION_FIELDS } from "@/components/DirectionFields";
+import { ReferencePanel } from "@/components/ReferencePanel";
 import { HelpTip } from "@/components/HelpTip";
 import { NativeBridge } from "@/components/NativeBridge";
 import { SavedJobs } from "@/components/SavedJobs";
@@ -23,6 +24,7 @@ import {
   Preset,
   setOpenJobId,
   summariesFromJobs,
+  StyleCardSections,
   SystemStatus,
 } from "@/lib/api";
 import { extractYoutubeUrls, NO_YOUTUBE_ERROR } from "@/lib/urls";
@@ -84,6 +86,11 @@ export default function HomePage() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["id"]>("all");
   const [openErrorId, setOpenErrorId] = useState<string | null>(null);
+  const [referenceUrl, setReferenceUrl] = useState("");
+  const [referencePath, setReferencePath] = useState("");
+  const [styleCard, setStyleCard] = useState<Record<string, unknown> | null>(null);
+  const [styleCardId, setStyleCardId] = useState("");
+  const [styleCardSections, setStyleCardSections] = useState<StyleCardSections | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -190,6 +197,18 @@ export default function HomePage() {
   }, [job?.id, job?.status]);
 
   const parsedCount = useMemo(() => extractYoutubeUrls(urls).length, [urls]);
+  const extractPayload = useMemo(
+    () => ({
+      criteria,
+      keep_notes: keepNotes,
+      avoid_notes: avoidNotes,
+      mood_notes: moodNotes,
+      people_notes: peopleNotes,
+      scene_notes: sceneNotes,
+      length_notes: lengthNotes,
+    }),
+    [criteria, keepNotes, avoidNotes, moodNotes, peopleNotes, sceneNotes, lengthNotes],
+  );
   const videos = job?.videos || [];
   const counts = useMemo(() => {
     const total = videos.length;
@@ -275,6 +294,10 @@ export default function HomePage() {
       setError(status.errors.join(" "));
       return;
     }
+    if ((referenceUrl.trim() || referencePath.trim()) && !styleCard) {
+      setError("레퍼런스를 넣었다면 스타일 카드를 먼저 분석해 주세요.");
+      return;
+    }
     setBusy(true);
     try {
       const data = await api<{ job: Job }>("/api/jobs", {
@@ -304,6 +327,11 @@ export default function HomePage() {
           fcpxml,
           fcp7xml,
           nas_subfolder: nasSubfolder,
+          reference_url: referenceUrl,
+          reference_path: referencePath,
+          style_card_id: styleCardId,
+          style_card: styleCard || {},
+          style_card_sections: styleCardSections || {},
         }),
       });
       setJob(data.job);
@@ -332,6 +360,11 @@ export default function HomePage() {
     setFilter("all");
     setError("");
     setOpenJobId("");
+    setReferenceUrl("");
+    setReferencePath("");
+    setStyleCard(null);
+    setStyleCardId("");
+    setStyleCardSections(null);
   }
 
   async function openSavedJob(jobId: string) {
@@ -345,6 +378,12 @@ export default function HomePage() {
       setOpenErrorId(null);
       setFilter("all");
       setUrls((fresh.urls || []).join("\n"));
+      const st = fresh.settings || {};
+      setReferenceUrl(String(st.reference_url || ""));
+      setReferencePath(String(st.reference_path || ""));
+      setStyleCardId(String(st.style_card_id || ""));
+      setStyleCard((st.style_card as Record<string, unknown>) || null);
+      setStyleCardSections((st.style_card_sections as StyleCardSections) || null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "저장된 작업을 열지 못했습니다.");
     } finally {
@@ -520,6 +559,22 @@ export default function HomePage() {
                     </button>
                   </div>
                 </section>
+                <ReferencePanel
+                  referenceUrl={referenceUrl}
+                  referencePath={referencePath}
+                  onReferenceUrl={setReferenceUrl}
+                  onReferencePath={setReferencePath}
+                  sections={styleCardSections}
+                  onSections={setStyleCardSections}
+                  styleCard={styleCard}
+                  onStyleCard={setStyleCard}
+                  styleCardId={styleCardId}
+                  onStyleCardId={setStyleCardId}
+                  extractPayload={extractPayload}
+                  editPayload={{}}
+                  onError={setError}
+                  allowDrop={!isNativeApp()}
+                />
                 <DirectionFields
                   title="추출 방향"
                   help="어떤 구간을 남기고 무엇을 뺄지 자세히 적어 주세요. 프리셋에 함께 저장됩니다."
