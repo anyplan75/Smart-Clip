@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 from .config import settings
 from .nas import require_nas
 from .nas_path import current_resolved_path
+from .style_card import style_card_sections
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".raw", ".dng", ".cr2", ".nef", ".arw"}
@@ -66,6 +68,20 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
         mix = "videos"
     else:
         mix = "empty"
+    style_card = None
+    card_path = folder / "[Smart-Clip]_style_card.json"
+    if card_path.exists():
+        try:
+            style_card = json.loads(card_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            style_card = None
+    clips_meta = None
+    meta_path = folder / "[Smart-Clip]_clips_meta.json"
+    if meta_path.exists():
+        try:
+            clips_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            clips_meta = None
     return {
         "path": str(folder),
         "kind": mix,
@@ -75,6 +91,9 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
         "videos": videos,
         "photos": photos,
         "has_photos": bool(photos),
+        "style_card": style_card,
+        "style_card_sections": style_card_sections(style_card) if style_card else None,
+        "clips_meta": clips_meta,
     }
 
 

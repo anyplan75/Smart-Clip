@@ -27,6 +27,9 @@ export type FolderScan = {
   photo_count: number;
   skipped_clips: number;
   has_photos: boolean;
+  style_card?: Record<string, unknown> | null;
+  style_card_sections?: StyleCardSections | null;
+  clips_meta?: { path: string; role: string; reason?: string; score?: number }[] | null;
 };
 
 export type NasFolder = {
@@ -86,9 +89,33 @@ export type Candidate = {
   captions: string;
   thumb_name: string | null;
   selected: number;
+  role?: string;
   video_title: string;
   youtube_id: string | null;
   video_duration: number | null;
+};
+
+export type StyleCardSectionRow = {
+  key: string;
+  label: string;
+  value: string;
+  applies: boolean;
+  reference_only: boolean;
+};
+
+export type StyleCardSections = {
+  extract: StyleCardSectionRow[];
+  edit: StyleCardSectionRow[];
+};
+
+export type StyleCardAnalyzeResult = {
+  style_card_id: string;
+  style_card: Record<string, unknown>;
+  sections: StyleCardSections;
+  source: string;
+  cached: boolean;
+  fingerprint: string;
+  reference_max_duration_sec: number;
 };
 
 export type Job = {
@@ -97,6 +124,7 @@ export type Job = {
   title: string | null;
   message: string | null;
   output_dir: string | null;
+  settings?: Record<string, unknown>;
   urls?: string[];
   created_at?: string;
   videos: { id: string; title: string; status: string; error: string | null; error_short?: string }[];

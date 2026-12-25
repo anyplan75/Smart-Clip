@@ -39,6 +39,8 @@ class Settings:
     mac_nas_mount_path: str = os.getenv("MAC_NAS_MOUNT_PATH", "").strip()
     worker_concurrency: int = min(2, _int("MAX_CONCURRENT_JOBS", _int("WORKER_CONCURRENCY", 2)))
     max_veo_photos: int = min(20, _int("MAX_VEO_PHOTOS", 5))
+    # 레퍼런스 전체를 제미나이에 넣으면 비용이 커지므로 앞부분만 분석합니다. 기본 3분.
+    reference_max_duration_sec: int = _int("REFERENCE_MAX_DURATION_SEC", 180)
     whisper_model: str = os.getenv("WHISPER_MODEL", "small").strip() or "small"
     yt_cookies_path: str = os.getenv("YT_COOKIES_PATH", "").strip()
     yt_cookies_file: str = os.getenv("YT_COOKIES_FILE", "").strip()
