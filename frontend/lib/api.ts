@@ -1,0 +1,301 @@
+export type NasStatus = {
+  configured: boolean;
+  connected: boolean;
+  writable: boolean;
+  free_bytes: number | null;
+  path: string | null;
+  entered_path?: string | null;
+  folder_rule?: string;
+  error: string | null;
+};
+
+export type SystemStatus = {
+  ready: boolean;
+  nas: NasStatus;
+  gemini: { configured: boolean; error: string | null };
+  openai?: { configured: boolean; error: string | null };
+  anthropic?: { configured: boolean; error: string | null };
+  errors: string[];
+  max_veo_photos?: number;
+  public_server_url?: string | null;
+};
+
+export type FolderScan = {
+  path: string;
+  kind: string;
+  video_count: number;
+  photo_count: number;
+  skipped_clips: number;
+  has_photos: boolean;
+  style_card?: Record<string, unknown> | null;
+  style_card_sections?: StyleCardSections | null;
+  clips_meta?: { path: string; role: string; reason?: string; score?: number }[] | null;
+};
+
+export type NasFolder = {
+  name: string;
+  path: string;
+  video_count: number;
+  photo_count: number;
+  kind: string;
+};
+
+export type EditJob = {
+  id: string;
+  status: string;
+  source_folder: string | null;
+  output_dir: string | null;
+  message: string | null;
+  scan: FolderScan;
+  settings: Record<string, unknown>;
+  errors: { message: string }[];
+  progress: { percent: number; message: string; stage: string } | null;
+  bgm: { id: string; path: string; title: string; selected: number }[];
+};
+
+export type Preset = {
+  id: string;
+  name: string;
+  criteria: string;
+  keep_notes?: string;
+  avoid_notes?: string;
+  mood_notes?: string;
+  people_notes?: string;
+  scene_notes?: string;
+  length_notes?: string;
+  edit_keep?: string;
+  edit_avoid?: string;
+  edit_mood?: string;
+  edit_people?: string;
+  edit_scenes?: string;
+  edit_length?: string;
+  edit_style?: string;
+  mode: string;
+  min_len: number | null;
+  max_len: number | null;
+  pad_before: number;
+  pad_after: number;
+  max_clips: string;
+  auto_save: number;
+  auto_score: number;
+};
+
+export type Candidate = {
+  id: string;
+  start_sec: number;
+  end_sec: number;
+  score: number;
+  reason: string;
+  captions: string;
+  thumb_name: string | null;
+  selected: number;
+  role?: string;
+  video_title: string;
+  youtube_id: string | null;
+  video_duration: number | null;
+};
+
+export type StyleCardSectionRow = {
+  key: string;
+  label: string;
+  value: string;
+  applies: boolean;
+  reference_only: boolean;
+};
+
+export type StyleCardSections = {
+  extract: StyleCardSectionRow[];
+  edit: StyleCardSectionRow[];
+};
+
+export type StyleCardAnalyzeResult = {
+  style_card_id: string;
+  style_card: Record<string, unknown>;
+  sections: StyleCardSections;
+  source: string;
+  cached: boolean;
+  fingerprint: string;
+  reference_max_duration_sec: number;
+};
+
+export type Job = {
+  id: string;
+  status: string;
+  title: string | null;
+  message: string | null;
+  output_dir: string | null;
+  settings?: Record<string, unknown>;
+  urls?: string[];
+  created_at?: string;
+  videos: { id: string; title: string; status: string; error: string | null; error_short?: string }[];
+  candidates: Candidate[];
+  errors: { message: string; message_short?: string }[];
+  progress: { percent: number; message: string; stage: string; video_row_id?: string | null } | null;
+  excluded_count?: number;
+};
+
+export type JobSummary = {
+  id: string;
+  status: string;
+  title: string | null;
+  message: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  video_count: number;
+  done_count: number;
+  failed_count: number;
+  waiting_count: number;
+};
+
+export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
+export const OPEN_JOB_KEY = "[Smart-Clip]_openJobId";
+
+const RUNNING_JOB = new Set(["queued", "expanding", "analyzing", "extracting"]);
+
+export function jobStatusLabel(status: string): string {
+  if (status === "queued") return "대기";
+  if (status === "expanding") return "목록 읽는 중";
+  if (status === "analyzing") return "분석 중";
+  if (status === "extracting") return "저장 중";
+  if (status === "review") return "검토";
+  if (status === "done") return "완료";
+  if (status === "failed") return "실패";
+  if (status === "cancelled") return "중단";
+  return status;
+}
+
+export function isRunningStatus(status: string): boolean {
+  return RUNNING_JOB.has(status);
+}
+
+export function getOpenJobId(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(OPEN_JOB_KEY) || "";
+}
+
+export function setOpenJobId(jobId: string) {
+  if (typeof window === "undefined") return;
+  if (jobId) localStorage.setItem(OPEN_JOB_KEY, jobId);
+  else localStorage.removeItem(OPEN_JOB_KEY);
+}
+
+export function summariesFromJobs(jobs: Job[], summaries?: JobSummary[]): JobSummary[] {
+  if (summaries?.length) return summaries;
+  return jobs.map((job) => {
+    const videos = job.videos || [];
+    return {
+      id: job.id,
+      status: job.status,
+      title: job.title,
+      message: job.message,
+      created_at: job.created_at,
+      video_count: videos.length,
+      done_count: videos.filter((item) => item.status === "analyzed" || item.status === "saved").length,
+      failed_count: videos.filter((item) => item.status === "failed" || item.status === "cancelled").length,
+      waiting_count: videos.filter((item) => ["queued", "retry", "running"].includes(item.status)).length,
+    };
+  });
+}
+
+export function isNativeApp(): boolean {
+  if (typeof window === "undefined") return false;
+  const cap = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  const protocol = window.location.protocol;
+  if (protocol === "capacitor:" || protocol === "ionic:") return true;
+  // 웹은 3000번에서 /api 중계를 쓰고, 앱 안의 화면은 서버 주소가 필요합니다.
+  return window.location.port !== "3000";
+}
+
+/** 아이폰·아이패드에서는 끌어다 놓기를 쓰지 않습니다. */
+export function isIosLike(): boolean {
+  if (typeof window === "undefined") return false;
+  if (isNativeApp()) return true;
+  const ua = navigator.userAgent || "";
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  // 아이패드는 데스크톱 맥처럼 보이기도 해서 터치 여부도 봅니다.
+  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+}
+
+/** 끌어다 놓기는 컴퓨터 웹 화면에서만 씁니다. */
+export function canUseDesktopDrop(): boolean {
+  if (typeof window === "undefined") return false;
+  if (isIosLike()) return false;
+  return window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+}
+
+export function getServerUrl(): string {
+  if (typeof window === "undefined") return "";
+  return (localStorage.getItem(SERVER_URL_KEY) || "").replace(/\/$/, "");
+}
+
+export function setServerUrl(url: string) {
+  localStorage.setItem(SERVER_URL_KEY, url.trim().replace(/\/$/, ""));
+}
+
+/** Tailscale 이름, 100.x 주소, 또는 전체 주소를 서버 주소로 바꿉니다. */
+export function normalizeServerUrl(raw: string): string {
+  let text = raw.trim().replace(/\/$/, "");
+  if (!text) return "";
+  if (!/^https?:\/\//i.test(text)) text = `http://${text}`;
+  try {
+    const url = new URL(text);
+    if (!url.port) url.port = "8000";
+    return url.origin;
+  } catch {
+    return "";
+  }
+}
+
+export function apiUrl(path: string): string {
+  const base = getServerUrl();
+  if (base) return `${base}${path}`;
+  return path;
+}
+
+async function readError(res: Response): Promise<string> {
+  try {
+    const data = await res.json();
+    if (typeof data.detail === "string") return data.detail;
+    if (Array.isArray(data.detail)) return data.detail.map((d: { msg?: string }) => d.msg).join(" ");
+  } catch {
+    /* 본문이 JSON이 아니면 아래 기본 문구를 씁니다. */
+  }
+  return "요청을 처리하지 못했습니다. 서버가 켜져 있는지 확인해 주세요.";
+}
+
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(apiUrl(path), {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+  });
+  if (!res.ok) throw new Error(await readError(res));
+  return res.json() as Promise<T>;
+}
+
+export async function apiUpload<T>(path: string, file: File): Promise<T> {
+  const body = new FormData();
+  body.append("file", file);
+  const res = await fetch(apiUrl(path), { method: "POST", body });
+  if (!res.ok) throw new Error(await readError(res));
+  return res.json() as Promise<T>;
+}
+
+export function formatBytes(bytes: number | null): string {
+  if (bytes == null) return "-";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+export function formatTime(sec: number): string {
+  const total = Math.max(0, Math.round(sec));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}

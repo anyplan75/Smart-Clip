@@ -1,0 +1,12 @@
+{
+  "appId": "com.anyplan75.smartclip",
+  "appName": "Smart-Clip",
+  "webDir": "frontend/out",
+  "ios": {
+    "contentInset": "automatic",
+    "backgroundColor": "#0b1020"
+  },
+  "server": {
+    "cleartext": true
+  }
+}
