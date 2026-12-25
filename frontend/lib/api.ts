@@ -148,9 +148,6 @@ export type JobSummary = {
 };
 
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
-export const OPEN_JOB_KEY = "[Smart-Clip]_openJobId";
-
-const RUNNING_JOB = new Set(["queued", "expanding", "analyzing", "extracting"]);
 
 export function jobStatusLabel(status: string): string {
   if (status === "queued") return "대기";
@@ -162,21 +159,6 @@ export function jobStatusLabel(status: string): string {
   if (status === "failed") return "실패";
   if (status === "cancelled") return "중단";
   return status;
-}
-
-export function isRunningStatus(status: string): boolean {
-  return RUNNING_JOB.has(status);
-}
-
-export function getOpenJobId(): string {
-  if (typeof window === "undefined") return "";
-  return localStorage.getItem(OPEN_JOB_KEY) || "";
-}
-
-export function setOpenJobId(jobId: string) {
-  if (typeof window === "undefined") return;
-  if (jobId) localStorage.setItem(OPEN_JOB_KEY, jobId);
-  else localStorage.removeItem(OPEN_JOB_KEY);
 }
 
 export function summariesFromJobs(jobs: Job[], summaries?: JobSummary[]): JobSummary[] {

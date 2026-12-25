@@ -15,14 +15,11 @@ import {
   Candidate,
   formatBytes,
   formatTime,
-  getOpenJobId,
   getServerUrl,
   isNativeApp,
-  isRunningStatus,
   Job,
   JobSummary,
   Preset,
-  setOpenJobId,
   summariesFromJobs,
   StyleCardSections,
   SystemStatus,
@@ -135,16 +132,6 @@ export default function HomePage() {
         if (cancelled) return;
         const summaries = summariesFromJobs(jobData.jobs || [], jobData.summaries);
         setSavedJobs(summaries);
-        const running = summaries.find((item) => isRunningStatus(item.status));
-        const remembered = getOpenJobId();
-        const openId = running?.id || remembered;
-        if (!openId) return;
-        const fresh = await api<Job>(`/api/jobs/${openId}`);
-        if (!cancelled) {
-          setJob(fresh);
-          setOpenJobId(fresh.id);
-          if (fresh.urls?.length) setUrls(fresh.urls.join("\n"));
-        }
       } catch {
         /* 첫 실행이면 작업이 없을 수 있습니다. */
       }
@@ -335,7 +322,6 @@ export default function HomePage() {
         }),
       });
       setJob(data.job);
-      setOpenJobId(data.job.id);
       setSelected({});
       setOpenErrorId(null);
       setFilter("all");
@@ -352,19 +338,88 @@ export default function HomePage() {
     }
   }
 
-  function startNewJob() {
+  function clearJobScreen() {
     setJob(null);
     setUrls("");
+    setCriteria("핵심만 골라 주세요.");
+    setKeepNotes("");
+    setAvoidNotes("");
+    setMoodNotes("");
+    setPeopleNotes("");
+    setSceneNotes("");
+    setLengthNotes("");
+    setMode("speech");
+    setPadBefore(3);
+    setPadAfter(3);
+    setMinLen("");
+    setMaxLen("");
+    setMaxClips("5");
+    setSnap(true);
+    setMerge(true);
+    setSkipIntro(true);
+    setAutoSave(false);
+    setAutoScore(80);
+    setEncode("copy");
+    setFcpxml(false);
+    setFcp7xml(false);
+    setNasSubfolder("");
+    setPresetName("");
     setSelected({});
     setOpenErrorId(null);
     setFilter("all");
     setError("");
-    setOpenJobId("");
     setReferenceUrl("");
     setReferencePath("");
     setStyleCard(null);
     setStyleCardId("");
     setStyleCardSections(null);
+    setAdvancedOpen(false);
+    setEditFolder("");
+    setStage(1);
+  }
+
+  function startNewJob() {
+    clearJobScreen();
+  }
+
+  function applySavedJob(fresh: Job) {
+    const st = fresh.settings || {};
+    const nextMode = String(st.mode || "speech");
+    setJob(fresh);
+    setSelected({});
+    setOpenErrorId(null);
+    setFilter("all");
+    setUrls((fresh.urls || []).join("\n"));
+    setCriteria(st.criteria == null || st.criteria === "" ? "핵심만 골라 주세요." : String(st.criteria));
+    setKeepNotes(String(st.keep_notes || ""));
+    setAvoidNotes(String(st.avoid_notes || ""));
+    setMoodNotes(String(st.mood_notes || ""));
+    setPeopleNotes(String(st.people_notes || ""));
+    setSceneNotes(String(st.scene_notes || ""));
+    setLengthNotes(String(st.length_notes || ""));
+    setMode(MODES.some((item) => item.id === nextMode) ? (nextMode as typeof mode) : "speech");
+    setPadBefore(Number(st.pad_before ?? 3));
+    setPadAfter(Number(st.pad_after ?? 3));
+    setMinLen(st.min_len == null || st.min_len === "" ? "" : String(st.min_len));
+    setMaxLen(st.max_len == null || st.max_len === "" ? "" : String(st.max_len));
+    setMaxClips(String(st.max_clips || "5"));
+    setSnap(st.snap !== false);
+    setMerge(st.merge !== false);
+    setSkipIntro(st.skip_intro !== false);
+    setAutoSave(Boolean(st.auto_save));
+    setAutoScore(Number(st.auto_score || 80));
+    setEncode(String(st.encode || "copy"));
+    setFcpxml(Boolean(st.fcpxml));
+    setFcp7xml(Boolean(st.fcp7xml));
+    setNasSubfolder(String(st.nas_subfolder || ""));
+    setPresetName("");
+    setReferenceUrl(String(st.reference_url || ""));
+    setReferencePath(String(st.reference_path || ""));
+    setStyleCardId(String(st.style_card_id || ""));
+    setStyleCard((st.style_card as Record<string, unknown>) || null);
+    setStyleCardSections((st.style_card_sections as StyleCardSections) || null);
+    setEditFolder(fresh.output_dir || "");
+    setStage(1);
   }
 
   async function openSavedJob(jobId: string) {
@@ -372,18 +427,7 @@ export default function HomePage() {
     setError("");
     try {
       const fresh = await api<Job>(`/api/jobs/${jobId}`);
-      setJob(fresh);
-      setOpenJobId(fresh.id);
-      setSelected({});
-      setOpenErrorId(null);
-      setFilter("all");
-      setUrls((fresh.urls || []).join("\n"));
-      const st = fresh.settings || {};
-      setReferenceUrl(String(st.reference_url || ""));
-      setReferencePath(String(st.reference_path || ""));
-      setStyleCardId(String(st.style_card_id || ""));
-      setStyleCard((st.style_card as Record<string, unknown>) || null);
-      setStyleCardSections((st.style_card_sections as StyleCardSections) || null);
+      applySavedJob(fresh);
     } catch (err) {
       setError(err instanceof Error ? err.message : "저장된 작업을 열지 못했습니다.");
     } finally {
@@ -521,6 +565,19 @@ export default function HomePage() {
               <Stage2Panel initialFolder={editFolder} onError={setError} />
             ) : (
               <>
+                {job ? (
+                  <section className="studio-card space-y-2 p-3">
+                    <p className="text-xs text-slate-300">이전 작업을 보고 있습니다. 새 작업을 누르면 이 화면이 비고, 저장한 파일은 NAS의 Smart Clip 폴더에 그대로 남습니다.</p>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={startNewJob}
+                      className="w-full rounded-xl border border-[var(--line)] px-4 py-2 text-sm font-semibold disabled:opacity-60"
+                    >
+                      새 작업
+                    </button>
+                  </section>
+                ) : null}
                 <UrlDropZone value={urls} onChange={setUrls} onError={setError} />
                 <p className="text-xs text-slate-400">찾은 주소 {parsedCount}개</p>
                 <section className="studio-card p-3">
@@ -702,7 +759,7 @@ export default function HomePage() {
               >
                 새 작업
               </button>
-              <p className="text-[11px] text-slate-400">새 작업은 주소와 대기열을 비웁니다. 이전 작업은 저장된 작업에서 다시 열 수 있습니다.</p>
+              <p className="text-[11px] text-slate-400">새 작업을 누르면 대기열, 진행, 결과, 입력 칸이 모두 비워집니다. 저장한 파일은 NAS 폴더에 남고, 이전 작업은 저장된 작업에서 다시 열 때만 화면에 나옵니다.</p>
               <button
                 type="button"
                 disabled={busy}

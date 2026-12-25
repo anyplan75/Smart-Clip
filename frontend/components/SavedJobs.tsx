@@ -18,7 +18,8 @@ function whenLabel(value?: string | null) {
 export function SavedJobs({ jobs, openJobId, onOpen }: Props) {
   return (
     <section className="studio-card p-3">
-      <h2 className="mb-2 text-sm font-semibold">저장된 작업</h2>
+      <h2 className="mb-1 text-sm font-semibold">저장된 작업</h2>
+      <p className="mb-2 text-[11px] text-slate-400">목록만 보여 줍니다. 다시 열기를 눌러야 이전 작업이 화면에 나옵니다. 저장한 파일은 직접 폴더에서 지우면 됩니다.</p>
       {!jobs.length ? (
         <p className="text-xs text-slate-400">아직 저장된 작업이 없습니다.</p>
       ) : (
