@@ -145,6 +145,18 @@ def cookie_cli_args() -> list[str]:
     return []
 
 
+def korean_download_error(detail: str) -> str:
+    """유튜브 받기 실패를 화면에 보여 줄 한국어로 바꿉니다. 쿠키 값은 넣지 않습니다."""
+    text = (detail or "").lower()
+    if "requested format is not available" in text or "no video formats" in text:
+        return "유튜브에서 받을 수 있는 영상 형식을 찾지 못했습니다. 잠시 뒤 다시 해 주세요."
+    if "sign in to confirm" in text or "not a bot" in text or "please sign in" in text:
+        return "유튜브가 로그인 확인을 요구했습니다. 설정에서 유튜브 쿠키를 확인해 주세요."
+    if "private video" in text or "video unavailable" in text:
+        return "유튜브 영상을 받지 못했습니다. 비공개·삭제·잘못된 주소인지 확인해 주세요."
+    return "유튜브 영상을 받지 못했습니다. 주소와 네트워크를 확인해 주세요."
+
+
 def cookie_file() -> Path | None:
     chosen = resolved_cookie_choice()
     raw = (chosen.get("file_path") or "").strip()
@@ -308,8 +320,11 @@ def download_temp_preview(url: str, dest: Path) -> Path:
             "noplaylist": True,
         }
     )
-    with YoutubeDL(opts) as ydl:
-        ydl.download([url])
+    try:
+        with YoutubeDL(opts) as ydl:
+            ydl.download([url])
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(korean_download_error(str(exc))) from exc
     found = _find_media(dest)
     if not found:
         raise RuntimeError("분석용 저화질 영상을 받지 못했습니다.")
@@ -373,7 +388,7 @@ def download_section(url: str, start: float, end: float, dest: Path) -> Path:
         unregister_proc(proc)
     if proc.returncode != 0:
         raise_if_cancelled()
-        raise RuntimeError("구간 영상을 받지 못했습니다. 주소와 네트워크를 확인해 주세요.")
+        raise RuntimeError(korean_download_error(_stderr or ""))
     found = _find_media(dest)
     if not found:
         raise RuntimeError("받은 구간 파일을 찾지 못했습니다.")

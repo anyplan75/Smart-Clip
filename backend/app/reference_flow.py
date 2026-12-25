@@ -17,7 +17,7 @@ from .style_card import (
     reference_fingerprint,
     style_card_sections,
 )
-from .youtube import download_section, download_temp_preview, fetch_metadata
+from .youtube import download_section, download_temp_preview, fetch_metadata, korean_download_error
 
 
 def _probe_duration(path: Path) -> float:
@@ -79,11 +79,16 @@ def resolve_reference_file(
         ) from exc
     duration = float(meta.get("duration") or 0)
     raise_if_cancelled()
-    if duration > max_sec > 0:
-        dest = work_dir / "reference_section.mp4"
-        return download_section(url, 0, min(max_sec, duration or max_sec), dest), url
-    dest = work_dir / "reference_preview.mp4"
-    return download_temp_preview(url, dest), url
+    try:
+        if duration > max_sec > 0:
+            dest = work_dir / "reference_section.mp4"
+            return download_section(url, 0, min(max_sec, duration or max_sec), dest), url
+        dest = work_dir / "reference_preview.mp4"
+        return download_temp_preview(url, dest), url
+    except RuntimeError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(korean_download_error(str(exc))) from exc
 
 
 def load_folder_style_card(folder: Path) -> dict | None:

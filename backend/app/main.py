@@ -461,6 +461,11 @@ def analyze_reference(body: ReferenceAnalyzeBody) -> dict[str, Any]:
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=400,
+            detail="레퍼런스 분석에 실패했습니다. 잠시 뒤 다시 해 주세요.",
+        ) from exc
     result["reference_max_duration_sec"] = settings.reference_max_duration_sec
     return result
 

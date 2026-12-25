@@ -243,7 +243,7 @@ async function readError(res: Response): Promise<string> {
   } catch {
     /* 본문이 JSON이 아니면 아래 기본 문구를 씁니다. */
   }
-  return "요청을 처리하지 못했습니다. 서버가 켜져 있는지 확인해 주세요.";
+  return "요청을 처리하지 못했습니다. 잠시 뒤 다시 해 주세요.";
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
