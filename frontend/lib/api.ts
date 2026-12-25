@@ -97,6 +97,8 @@ export type Job = {
   title: string | null;
   message: string | null;
   output_dir: string | null;
+  urls?: string[];
+  created_at?: string;
   videos: { id: string; title: string; status: string; error: string | null; error_short?: string }[];
   candidates: Candidate[];
   errors: { message: string; message_short?: string }[];
@@ -104,7 +106,68 @@ export type Job = {
   excluded_count?: number;
 };
 
+export type JobSummary = {
+  id: string;
+  status: string;
+  title: string | null;
+  message: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  video_count: number;
+  done_count: number;
+  failed_count: number;
+  waiting_count: number;
+};
+
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
+export const OPEN_JOB_KEY = "[Smart-Clip]_openJobId";
+
+const RUNNING_JOB = new Set(["queued", "expanding", "analyzing", "extracting"]);
+
+export function jobStatusLabel(status: string): string {
+  if (status === "queued") return "대기";
+  if (status === "expanding") return "목록 읽는 중";
+  if (status === "analyzing") return "분석 중";
+  if (status === "extracting") return "저장 중";
+  if (status === "review") return "검토";
+  if (status === "done") return "완료";
+  if (status === "failed") return "실패";
+  if (status === "cancelled") return "중단";
+  return status;
+}
+
+export function isRunningStatus(status: string): boolean {
+  return RUNNING_JOB.has(status);
+}
+
+export function getOpenJobId(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(OPEN_JOB_KEY) || "";
+}
+
+export function setOpenJobId(jobId: string) {
+  if (typeof window === "undefined") return;
+  if (jobId) localStorage.setItem(OPEN_JOB_KEY, jobId);
+  else localStorage.removeItem(OPEN_JOB_KEY);
+}
+
+export function summariesFromJobs(jobs: Job[], summaries?: JobSummary[]): JobSummary[] {
+  if (summaries?.length) return summaries;
+  return jobs.map((job) => {
+    const videos = job.videos || [];
+    return {
+      id: job.id,
+      status: job.status,
+      title: job.title,
+      message: job.message,
+      created_at: job.created_at,
+      video_count: videos.length,
+      done_count: videos.filter((item) => item.status === "analyzed" || item.status === "saved").length,
+      failed_count: videos.filter((item) => item.status === "failed" || item.status === "cancelled").length,
+      waiting_count: videos.filter((item) => ["queued", "retry", "running"].includes(item.status)).length,
+    };
+  });
+}
 
 export function isNativeApp(): boolean {
   if (typeof window === "undefined") return false;

@@ -237,12 +237,13 @@ def create_job(body: JobBody) -> dict[str, Any]:
 
 @app.get("/api/jobs")
 def jobs() -> dict[str, Any]:
+    # 예전 화면도 쓰므로 영상 목록이 들어 있는 전체 기록을 그대로 줍니다.
     items = []
-    for job in db.list_jobs(20):
+    for job in db.list_jobs(50):
         snap = db.job_snapshot(job["id"])
         if snap:
             items.append(snap)
-    return {"jobs": items}
+    return {"jobs": items, "summaries": db.list_job_summaries(50)}
 
 
 @app.get("/api/jobs/{job_id}")

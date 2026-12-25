@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { DirectionFields, EXTRACT_DIRECTION_FIELDS } from "@/components/DirectionFields";
 import { HelpTip } from "@/components/HelpTip";
 import { NativeBridge } from "@/components/NativeBridge";
+import { SavedJobs } from "@/components/SavedJobs";
 import { SettingsModal } from "@/components/SettingsModal";
 import { Stage2Panel } from "@/components/Stage2Panel";
 import { UrlDropZone } from "@/components/UrlDropZone";
@@ -13,10 +14,15 @@ import {
   Candidate,
   formatBytes,
   formatTime,
+  getOpenJobId,
   getServerUrl,
   isNativeApp,
+  isRunningStatus,
   Job,
+  JobSummary,
   Preset,
+  setOpenJobId,
+  summariesFromJobs,
   SystemStatus,
 } from "@/lib/api";
 import { extractYoutubeUrls, NO_YOUTUBE_ERROR } from "@/lib/urls";
@@ -68,6 +74,7 @@ export default function HomePage() {
   const [presetName, setPresetName] = useState("");
   const [error, setError] = useState("");
   const [job, setJob] = useState<Job | null>(null);
+  const [savedJobs, setSavedJobs] = useState<JobSummary[]>([]);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [serverUrl, setServerUrlState] = useState("");
@@ -117,8 +124,20 @@ export default function HomePage() {
         /* 프리셋은 서버가 켜진 뒤 다시 불러옵니다. */
       }
       try {
-        const jobData = await api<{ jobs: Job[] }>("/api/jobs");
-        if (!cancelled && jobData.jobs[0]) setJob(jobData.jobs[0]);
+        const jobData = await api<{ jobs: Job[]; summaries?: JobSummary[] }>("/api/jobs");
+        if (cancelled) return;
+        const summaries = summariesFromJobs(jobData.jobs || [], jobData.summaries);
+        setSavedJobs(summaries);
+        const running = summaries.find((item) => isRunningStatus(item.status));
+        const remembered = getOpenJobId();
+        const openId = running?.id || remembered;
+        if (!openId) return;
+        const fresh = await api<Job>(`/api/jobs/${openId}`);
+        if (!cancelled) {
+          setJob(fresh);
+          setOpenJobId(fresh.id);
+          if (fresh.urls?.length) setUrls(fresh.urls.join("\n"));
+        }
       } catch {
         /* 첫 실행이면 작업이 없을 수 있습니다. */
       }
@@ -141,6 +160,21 @@ export default function HomePage() {
     source.onmessage = (event) => {
       const next = JSON.parse(event.data) as Job;
       setJob(next);
+      setSavedJobs((prev) =>
+        prev.map((item) =>
+          item.id === next.id
+            ? {
+                ...item,
+                status: next.status,
+                message: next.message,
+                video_count: next.videos?.length || 0,
+                done_count: (next.videos || []).filter((video) => video.status === "analyzed" || video.status === "saved").length,
+                failed_count: (next.videos || []).filter((video) => video.status === "failed" || video.status === "cancelled").length,
+                waiting_count: (next.videos || []).filter((video) => ["queued", "retry", "running"].includes(video.status)).length,
+              }
+            : item,
+        ),
+      );
       if (next.candidates?.length) {
         setSelected((prev) => {
           const copy = { ...prev };
@@ -273,8 +307,46 @@ export default function HomePage() {
         }),
       });
       setJob(data.job);
+      setOpenJobId(data.job.id);
+      setSelected({});
+      setOpenErrorId(null);
+      setFilter("all");
+      try {
+        const jobData = await api<{ jobs: Job[]; summaries?: JobSummary[] }>("/api/jobs");
+        setSavedJobs(summariesFromJobs(jobData.jobs || [], jobData.summaries));
+      } catch {
+        /* 목록은 다음에 다시 불러옵니다. */
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "작업을 시작하지 못했습니다.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startNewJob() {
+    setJob(null);
+    setUrls("");
+    setSelected({});
+    setOpenErrorId(null);
+    setFilter("all");
+    setError("");
+    setOpenJobId("");
+  }
+
+  async function openSavedJob(jobId: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const fresh = await api<Job>(`/api/jobs/${jobId}`);
+      setJob(fresh);
+      setOpenJobId(fresh.id);
+      setSelected({});
+      setOpenErrorId(null);
+      setFilter("all");
+      setUrls((fresh.urls || []).join("\n"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "저장된 작업을 열지 못했습니다.");
     } finally {
       setBusy(false);
     }
@@ -286,6 +358,7 @@ export default function HomePage() {
     try {
       const data = await api<{ job: Job }>(`/api/jobs/${job.id}/cancel`, { method: "POST" });
       setJob(data.job);
+      setSavedJobs((prev) => prev.map((item) => (item.id === data.job.id ? { ...item, status: data.job.status, message: data.job.message } : item)));
     } catch (err) {
       setError(err instanceof Error ? err.message : "작업을 중단하지 못했습니다.");
     } finally {
@@ -565,7 +638,16 @@ export default function HomePage() {
             )}
           </div>
           {stage === 1 ? (
-            <div className="border-t border-[var(--line)] p-3">
+            <div className="space-y-2 border-t border-[var(--line)] p-3">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={startNewJob}
+                className="w-full rounded-xl border border-[var(--line)] px-4 py-2 text-sm font-semibold disabled:opacity-60"
+              >
+                새 작업
+              </button>
+              <p className="text-[11px] text-slate-400">새 작업은 주소와 대기열을 비웁니다. 이전 작업은 저장된 작업에서 다시 열 수 있습니다.</p>
               <button
                 type="button"
                 disabled={busy}
@@ -581,6 +663,7 @@ export default function HomePage() {
         </aside>
 
         <section className="flex min-h-[70vh] min-w-0 flex-1 flex-col gap-3 overflow-hidden p-3 md:min-h-0">
+          {stage === 1 ? <SavedJobs jobs={savedJobs} openJobId={job?.id || null} onOpen={openSavedJob} /> : null}
           <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
             {[
               ["전체", counts.total],

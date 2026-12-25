@@ -227,7 +227,7 @@ def get_job(job_id: str) -> dict[str, Any] | None:
             conn.close()
 
 
-def list_jobs(limit: int = 20) -> list[dict[str, Any]]:
+def list_jobs(limit: int = 50) -> list[dict[str, Any]]:
     with _lock:
         conn = connect()
         try:
@@ -235,6 +235,40 @@ def list_jobs(limit: int = 20) -> list[dict[str, Any]]:
             return [dict(r) for r in rows]
         finally:
             conn.close()
+
+
+def job_counts(job_id: str) -> dict[str, int]:
+    videos = list_videos(job_id)
+    total = len(videos)
+    done = sum(1 for item in videos if item.get("status") in {"analyzed", "saved"})
+    failed = sum(1 for item in videos if item.get("status") in {"failed", "cancelled"})
+    waiting = sum(1 for item in videos if item.get("status") in {"queued", "retry", "running"})
+    return {"video_count": total, "done_count": done, "failed_count": failed, "waiting_count": waiting}
+
+
+def job_summary(job_id: str) -> dict[str, Any] | None:
+    job = get_job(job_id)
+    if not job:
+        return None
+    counts = job_counts(job_id)
+    return {
+        "id": job["id"],
+        "status": job["status"],
+        "title": job.get("title"),
+        "message": job.get("message"),
+        "created_at": job.get("created_at"),
+        "updated_at": job.get("updated_at"),
+        **counts,
+    }
+
+
+def list_job_summaries(limit: int = 50) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for job in list_jobs(limit):
+        summary = job_summary(job["id"])
+        if summary:
+            items.append(summary)
+    return items
 
 
 def add_video(job_id: str, url: str, sort_index: int, title: str | None = None, video_id: str | None = None, duration: float | None = None) -> str:
