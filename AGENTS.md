@@ -29,6 +29,8 @@ npm run dev
 
 화면: `http://127.0.0.1:3000`
 
+로그인 뒤 자동 시작: `scripts/install-login-start.sh`. 이미 켜진 서버는 끄지 않습니다.
+
 아이폰·아이패드 앱:
 
 ```bash
