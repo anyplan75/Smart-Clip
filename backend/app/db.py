@@ -320,6 +320,37 @@ def update_video(video_row_id: str, **fields: Any) -> None:
             conn.close()
 
 
+def requeue_interrupted_videos() -> int:
+    """서버가 꺼져 진행 중으로 남은 영상을 다시 대기로 돌립니다. 끝난 영상은 그대로 둡니다."""
+    now = _now()
+    rows = []
+    job_ids: list[str] = []
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(
+                f"""SELECT v.id, v.job_id
+                    FROM {VIDEOS} v
+                    JOIN {JOBS} j ON j.id = v.job_id
+                    WHERE v.status='running'
+                      AND j.status IN ('queued', 'expanding', 'analyzing')"""
+            ).fetchall()
+            job_ids = []
+            for row in rows:
+                conn.execute(
+                    f"UPDATE {VIDEOS} SET status='queued', updated_at=? WHERE id=?",
+                    (now, row["id"]),
+                )
+                if row["job_id"] not in job_ids:
+                    job_ids.append(row["job_id"])
+            conn.commit()
+        finally:
+            conn.close()
+    for job_id in job_ids:
+        add_progress(job_id, None, "analyzing", 8, "서버가 다시 켜져 끝나지 않은 영상을 이어서 분석합니다.")
+    return len(rows)
+
+
 def list_videos(job_id: str) -> list[dict[str, Any]]:
     with _lock:
         conn = connect()

@@ -45,6 +45,8 @@ def start_worker() -> None:
         if _started:
             return
         _executor = ThreadPoolExecutor(max_workers=settings.worker_concurrency, thread_name_prefix="smartclip")
+        # 서버가 꺼지면 진행 중 표시만 남고 실제 분석은 멈춥니다. 그 영상을 대기로 돌려 자리를 비웁니다.
+        db.requeue_interrupted_videos()
         thread = threading.Thread(target=_loop, name="smartclip-loop", daemon=True)
         thread.start()
         _started = True
