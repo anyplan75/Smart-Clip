@@ -51,6 +51,26 @@ export type EditJob = {
   errors: { message: string }[];
   progress: { percent: number; message: string; stage: string } | null;
   bgm: { id: string; path: string; title: string; selected: number }[];
+  steps?: EditStep[];
+  percent?: number;
+  result?: {
+    folder: string;
+    mac_folder: string;
+    files: { label: string; path: string; mac_path: string; exists: boolean }[];
+  };
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type EditStep = {
+  id: string;
+  label: string;
+  status: "pending" | "running" | "done" | "skipped" | "failed";
+  done: number | null;
+  total: number | null;
+  detail: string;
+  started_at: string | null;
+  finished_at: string | null;
 };
 
 export type Preset = {

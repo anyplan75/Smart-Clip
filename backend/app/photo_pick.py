@@ -15,6 +15,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -156,7 +157,31 @@ def is_near_duplicate(a: PhotoInfo, b: PhotoInfo) -> bool:
     return _hamming(a.dhash, b.dhash) <= NEAR_DUP_HASH and _color_gap(a.hist, b.hist) <= NEAR_DUP_COLOR
 
 
-def select_photos(photos: list[str], budget: int, root: Path | None = None, infos: list[PhotoInfo] | None = None) -> dict:
+class ProgressCounter:
+    """여러 일꾼이 동시에 끝내도 개수가 꼬이지 않게 세고, progress(끝난 수, 전체 수)를 부릅니다."""
+
+    def __init__(self, total: int, progress=None) -> None:
+        self.total = total
+        self.done = 0
+        self.progress = progress
+        self._lock = threading.Lock()
+
+    def after(self, value):
+        with self._lock:
+            self.done += 1
+            done = self.done
+        if self.progress:
+            self.progress(done, self.total)
+        return value
+
+
+def select_photos(
+    photos: list[str],
+    budget: int,
+    root: Path | None = None,
+    infos: list[PhotoInfo] | None = None,
+    progress=None,
+) -> dict:
     """사진 목록에서 budget 장을 고르고, 몇 장이 어떤 이유로 빠졌는지 함께 돌려줍니다."""
     report = {
         "total": len(photos),
@@ -173,8 +198,9 @@ def select_photos(photos: list[str], budget: int, root: Path | None = None, info
     if not photos or budget <= 0:
         return report
     if infos is None:
+        counter = ProgressCounter(len(photos), progress)
         with ThreadPoolExecutor(max_workers=4) as pool:
-            infos = list(pool.map(lambda item: measure(item, root), photos))
+            infos = list(pool.map(lambda item: counter.after(measure(item, root)), photos))
     readable = [i for i in infos if i.readable]
     report["unreadable"] = len(infos) - len(readable)
     report["groups_total"] = len({i.group for i in infos})

@@ -48,6 +48,7 @@ const SORTS = [
 ] as const;
 
 const RUNNING = new Set(["queued", "expanding", "analyzing", "extracting"]);
+const STAGE_KEY = "smartclip_stage";
 
 type CookieInfo = { mode: string; error: string | null };
 
@@ -97,6 +98,23 @@ export default function HomePage() {
   const [styleCard, setStyleCard] = useState<Record<string, unknown> | null>(null);
   const [styleCardId, setStyleCardId] = useState("");
   const [styleCardSections, setStyleCardSections] = useState<StyleCardSections | null>(null);
+
+  useEffect(() => {
+    // 다시 열면 마지막으로 보던 단계로 돌아가고, 자동편집이 돌고 있으면 2단계 화면을 바로 보여 줍니다.
+    const lastStage = window.localStorage.getItem(STAGE_KEY);
+    api<{ job: { status: string } | null }>("/api/stage2/jobs/latest")
+      .then((data) => {
+        const running = data.job?.status === "working" || data.job?.status === "queued";
+        if (running || lastStage === "2") setStage(2);
+      })
+      .catch(() => {
+        if (lastStage === "2") setStage(2);
+      });
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem(STAGE_KEY, String(stage));
+  }, [stage]);
 
   useEffect(() => {
     let cancelled = false;

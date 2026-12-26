@@ -17,7 +17,14 @@ from .style_card import (
     reference_fingerprint,
     style_card_sections,
 )
-from .youtube import download_section, download_temp_preview, fetch_metadata, korean_download_error
+from .youtube import (
+    download_section,
+    download_temp_preview,
+    fetch_metadata,
+    first_playlist_video,
+    is_playlist_only,
+    korean_download_error,
+)
 
 
 def _probe_duration(path: Path) -> float:
@@ -71,6 +78,14 @@ def resolve_reference_file(
             trimmed = work_dir / f"ref_trim_{src.stem}.mp4"
             return _trim_video(src, trimmed, max_sec), str(src)
         return src, str(src)
+    if is_playlist_only(url):
+        try:
+            url = first_playlist_video(url)
+        except RuntimeError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(korean_download_error(str(exc))) from exc
+        raise_if_cancelled()
     try:
         meta = fetch_metadata(url)
     except Exception as exc:  # noqa: BLE001

@@ -246,15 +246,20 @@ def analyze_source(src: Source, cache: dict) -> Source:
     return src
 
 
-def analyze_sources(videos: list[str], extract_set: set[str], clips_meta: list | None, workers: int = 6) -> list[Source]:
+def analyze_sources(
+    videos: list[str], extract_set: set[str], clips_meta: list | None, workers: int = 6, progress=None
+) -> list[Source]:
+    from .photo_pick import ProgressCounter
+
     meta = _meta_index(clips_meta)
     sources = [
         make_source(v, "extract" if v in extract_set else "footage", meta.get(_nfc(Path(v).name)))
         for v in videos
     ]
     cache = _load_cache()
+    counter = ProgressCounter(len(sources), progress)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        sources = list(pool.map(lambda s: analyze_source(s, cache), sources))
+        sources = list(pool.map(lambda s: counter.after(analyze_source(s, cache)), sources))
     _save_cache(cache)
     return sources
 

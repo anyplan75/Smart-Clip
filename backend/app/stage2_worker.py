@@ -21,13 +21,17 @@ from .nas_library import resolve_source_folder, scan_folder, to_mac_path
 from .direction import edit_direction_text
 from .photo_motion import make_photo_clip
 from .edit_plan import build_edit_plan, fit_items, target_seconds
+from .edit_steps import StepTracker
 from .cancel import bind_job, raise_if_cancelled, reset_job
 from .reference_flow import get_or_analyze_style_card, load_folder_style_card
 from .style_card import edit_hint_for_stage2, legacy_blueprint
-from .youtube import download_temp_preview
+from .youtube import download_temp_preview, is_playlist_only
 
 _started = False
 _lock = threading.Lock()
+
+
+INTERRUPTED_MESSAGE = "서버가 다시 켜져 돌던 자동편집이 멈췄습니다. 같은 설정으로 「자동편집 시작」을 다시 눌러 주세요."
 
 
 def start_stage2_worker() -> None:
@@ -35,6 +39,8 @@ def start_stage2_worker() -> None:
     with _lock:
         if _started:
             return
+        # 서버가 꺼질 때 돌던 작업은 이어서 돌 수 없으니, 화면에 멈춘 이유를 남깁니다.
+        db.mark_interrupted_edit_jobs(INTERRUPTED_MESSAGE)
         thread = threading.Thread(target=_loop, name="smartclip-stage2", daemon=True)
         thread.start()
         _started = True
@@ -63,10 +69,13 @@ def _run_job(job_id: str) -> None:
     if not job:
         return
     options = json.loads(job["settings_json"])
+    bgm_mode = options.get("bgm_mode") or "nas"
     db.update_edit_job(job_id, status="working", message="자동편집을 시작합니다.")
     db.add_progress(job_id, None, "working", 5, "자동편집을 시작합니다.")
+    steps = StepTracker(job_id, "곡 생성" if bgm_mode == "generate" else "배경음악 고르기")
     token = None
     try:
+        steps.start("scan", "NAS 프로젝트 폴더에서 영상과 사진을 찾는 중")
         require_nas()
         folder = resolve_source_folder(job["source_folder"])
         scan = scan_folder(folder)
@@ -74,6 +83,9 @@ def _run_job(job_id: str) -> None:
         key_errors = stage2_key_errors(options)
         if key_errors:
             raise RuntimeError(" ".join(key_errors))
+        if not scan["videos"] and not scan["photos"]:
+            raise RuntimeError("편집할 영상이나 사진이 없습니다. 폴더를 다시 골라 주세요.")
+        steps.finish("scan", f"영상 {scan['video_count']}개, 사진 {scan['photo_count']}장을 찾았습니다.")
         # 자동편집 결과는 고른 프로젝트 폴더 안에만 둡니다.
         out_dir = folder
         clips_dir = out_dir / "_generated_clips"
@@ -88,7 +100,8 @@ def _run_job(job_id: str) -> None:
         ref_url = (options.get("reference_url") or "").strip()
         ref_path = (options.get("reference_path") or "").strip()
         if ref_url or ref_path:
-            db.add_progress(job_id, None, "reference", 15, "레퍼런스 스타일 카드를 준비하는 중입니다.")
+            playlist_note = " 재생목록 주소라 첫 영상 하나만 받습니다." if is_playlist_only(ref_url) else ""
+            steps.start("reference", "레퍼런스 영상의 컷 길이·색·자막 스타일을 읽는 중(처음이면 몇 분 걸립니다)." + playlist_note)
             work = settings.tmp_dir / job_id
             work.mkdir(parents=True, exist_ok=True)
             try:
@@ -107,13 +120,13 @@ def _run_job(job_id: str) -> None:
             except Exception as exc:  # noqa: BLE001
                 reset_job(token)
                 raise RuntimeError(str(exc)) from exc
+            steps.finish("reference", "스타일 카드를 준비했습니다.")
+        else:
+            steps.skip("reference", "레퍼런스를 넣지 않았습니다." + (" 폴더에 저장된 스타일 카드를 씁니다." if style_card else ""))
         blueprint = legacy_blueprint(style_card)
 
         photo_mode = options.get("photo_mode") or "kenburns"
-        if not scan["videos"] and not scan["photos"]:
-            raise RuntimeError("편집할 영상이나 사진이 없습니다. 폴더를 다시 골라 주세요.")
-
-        db.add_progress(job_id, None, "story", 30, "스토리보드와 자막 문구를 만드는 중입니다.")
+        steps.start("story", "스토리보드와 자막 문구를 만드는 중")
         direction = edit_direction_text(options)
         clips_meta = scan.get("clips_meta") or []
         story_user = (
@@ -129,22 +142,26 @@ def _run_job(job_id: str) -> None:
             "영상 편집 스토리보드를 JSON으로만 답하세요. 형식: {\"opening\":\"오프닝 문구\",\"captions\":[{\"text\":\"자막\",\"start\":0,\"duration\":2}],\"music_prompt\":\"음악 문구\",\"camera_prompt\":\"카메라 문구\"}",
             story_user,
         )
+        steps.finish("story", f"자막 {len(story.get('captions') or [])}개를 만들었습니다.")
 
         music = None
-        bgm_mode = options.get("bgm_mode") or "nas"
         target_sec, _ = target_seconds(options.get("length"), None)
         if bgm_mode == "generate":
-            db.add_progress(job_id, None, "bgm", 35, "배경음악 후보를 만드는 중입니다.")
+            steps.start("bgm", "Lyria로 배경음악 후보 3곡을 만드는 중", total=3)
             prompt = story.get("music_prompt") or blueprint.get("mood") or "잔잔한 시네마틱 배경음악"
             if direction:
                 prompt = f"{prompt}\n편집 방향:\n{direction}"
             for i in range(3):
+                raise_if_cancelled()
                 dest = generate_lyria(prompt, int(target_sec), bgm_dir / f"lyria_{i+1}.wav")
                 db.add_bgm_candidate(job_id, str(dest), f"생성곡 {i+1}")
+                steps.tick("bgm", i + 1, 3, f"{i + 1}곡째 만들었습니다.")
             first = db.list_bgm(job_id)[0]
             db.select_bgm(job_id, first["id"])
             music = {"path": first["path"], "title": first["title"]}
+            steps.finish("bgm", f"3곡을 만들고 「{first['title']}」을 골랐습니다.")
         else:
+            steps.start("bgm", "NAS 배경음악 폴더에서 곡을 고르는 중")
             tracks = list_nas_bgm()
             chosen = options.get("bgm_path")
             if chosen:
@@ -154,11 +171,15 @@ def _run_job(job_id: str) -> None:
                 db.add_bgm_candidate(job_id, music["path"], music["title"])
             elif options.get("require_bgm"):
                 raise RuntimeError("배경음악이 없습니다. NAS_BGM_PATH에 곡을 넣거나 Lyria 생성을 골라 주세요.")
+            if music:
+                steps.finish("bgm", f"「{music['title']}」을 골랐습니다.")
+            else:
+                steps.skip("bgm", "NAS 배경음악 폴더에 곡이 없어 음악 없이 만듭니다.")
 
         beats = []
         music_seconds = None
         if music:
-            db.add_progress(job_id, None, "beats", 40, "박자에 컷을 맞추는 중입니다.")
+            steps.start("beats", "음악 박자를 찾고 소리 크기를 맞추는 중")
             analysis = analyze_beats(Path(music["path"]))
             beats = analysis.get("beats") or []
             music_seconds = analysis.get("duration")
@@ -166,11 +187,15 @@ def _run_job(job_id: str) -> None:
             norm = bgm_dir / "bgm_normalized.wav"
             if norm.exists():
                 music["path"] = str(norm)
+            bpm = analysis.get("bpm")
+            steps.finish("beats", f"박자 {len(beats)}개를 찾았습니다" + (f"(약 {float(bpm):.0f}BPM)." if bpm else "."))
+        else:
+            steps.skip("beats", "음악이 없어 박자 분석을 건너뜁니다.")
 
         fps = str(options.get("fps") or "30")
         db.add_progress(job_id, None, "scenes", 45, "편집 길이에 맞게 좋은 장면과 사진을 고르는 중입니다.")
         raise_if_cancelled()
-        plan = build_edit_plan(scan, options, style_card, music_seconds, beats, folder, clips_dir, fps)
+        plan = build_edit_plan(scan, options, style_card, music_seconds, beats, folder, clips_dir, fps, tracker=steps)
         _write_pick_records(clips_dir, plan)
         scan["photo_pick"] = {k: v for k, v in plan["photo_pick"].items() if k != "selected"}
         scan["photo_pick"]["selected_count"] = sum(1 for i in plan["items"] if i["kind"] == "photo")
@@ -183,11 +208,12 @@ def _run_job(job_id: str) -> None:
             f"영상 장면 {plan['scene_pick']['video_scenes']}개, 사진 {plan['scene_pick']['photos']}장, "
             f"총 {plan['total_sec']:.1f}초로 계획했습니다.",
         )
-        timeline = _render_planned_photos(job_id, plan["items"], photo_mode, edit_direction_text(options))
+        timeline = _render_planned_photos(job_id, plan["items"], photo_mode, edit_direction_text(options), steps)
         fit_items(timeline, plan["target_sec"], beats, fps)
         if not timeline:
             raise RuntimeError("편집에 넣을 좋은 장면이나 사진을 찾지 못했습니다. 폴더를 다시 골라 주세요.")
 
+        steps.start("timeline", "Final Cut Pro 타임라인을 만드는 중")
         db.add_progress(job_id, None, "fcpxml", 85, "Final Cut Pro 타임라인을 만드는 중입니다.")
         width, height = _frame_size(options)
         xml_path = out_dir / "timeline.fcpxml"
@@ -196,13 +222,16 @@ def _run_job(job_id: str) -> None:
         if story.get("opening"):
             titles = [{"text": story["opening"], "start": 0, "duration": 2}] + titles
         _place_media_beside_xml(out_dir, timeline, music)
-        _write_fcpxml_with_retry(xml_path, timeline, folder.name, fps, width, height, music, titles)
+        steps.finish("timeline", f"장면 {len(timeline)}개, 총 {total_sec:.3f}초 타임라인을 만들었습니다.")
+        _write_fcpxml_with_retry(xml_path, timeline, folder.name, fps, width, height, music, titles, steps)
+        steps.start("save", "요약과 결과 기록을 저장하는 중")
         summary = _write_summary(out_dir / "summary.md", scan, blueprint, story, music, xml_path)
         db.add_project(job_id, str(out_dir), summary)
+        steps.finish("save", f"{out_dir.name} 폴더에 저장했습니다.")
         db.update_edit_job(job_id, status="done", output_dir=str(out_dir), message="자동편집을 마쳤습니다.", scan_json=json.dumps(scan, ensure_ascii=False))
         db.add_progress(job_id, None, "done", 100, "자동편집을 마쳤습니다.")
     except Exception as exc:  # noqa: BLE001
-        _fail(job_id, str(exc))
+        _fail(job_id, steps.fail(str(exc)))
     finally:
         if token is not None:
             reset_job(token)
@@ -237,10 +266,24 @@ def _loudnorm(src: Path, dest: Path) -> None:
         shutil.copy2(src, dest)
 
 
-def _write_fcpxml_with_retry(path: Path, clips: list[dict], title: str, fps: str, width: int, height: int, music: dict | None, titles: list[dict]) -> None:
+def _write_fcpxml_with_retry(
+    path: Path,
+    clips: list[dict],
+    title: str,
+    fps: str,
+    width: int,
+    height: int,
+    music: dict | None,
+    titles: list[dict],
+    steps: StepTracker | None = None,
+) -> None:
     last_error = ""
     xml_text = ""
+    if steps:
+        steps.start("verify", "Anthropic이 타임라인을 검토하고, Final Cut Pro 규칙으로 검증하는 중", total=3)
     for attempt in range(1, 4):
+        if steps:
+            steps.tick("verify", attempt - 1, 3, f"{attempt}번째 검토·검증 중")
         write_stage2_fcpxml(path, clips, title, fps, width, height, music, titles=titles)
         xml_text = path.read_text(encoding="utf-8")
         try:
@@ -255,6 +298,8 @@ def _write_fcpxml_with_retry(path: Path, clips: list[dict], title: str, fps: str
             from .fcpxml_stage2 import validate_fcpxml
 
             validate_fcpxml(path)
+            if steps:
+                steps.finish("verify", f"{attempt}번째에 검증을 통과했습니다.")
             return
         except Exception as exc:  # noqa: BLE001
             last_error = str(exc)
@@ -276,11 +321,18 @@ def _write_pick_records(clips_dir: Path, plan: dict) -> None:
 PHOTO_RENDER_EXTRA = 1.0
 
 
-def _render_planned_photos(job_id: str, items: list[dict], photo_mode: str, direction: str) -> list[dict]:
+def _render_planned_photos(
+    job_id: str, items: list[dict], photo_mode: str, direction: str, steps: StepTracker | None = None
+) -> list[dict]:
     """계획에 들어간 사진만 영상으로 만듭니다. 열리지 않는 사진은 빼고 오류로 남깁니다."""
     photos = [i for i in items if i["kind"] == "photo"]
     if photos:
         db.add_progress(job_id, None, "photos", 55, f"고른 사진 {len(photos)}장을 영상으로 바꾸는 중입니다.")
+        if steps:
+            steps.start("photo_motion", f"고른 사진 {len(photos)}장을 움직이는 영상으로 만드는 중", total=len(photos))
+    elif steps:
+        steps.skip("photo_motion", "편집에 넣을 사진이 없습니다.")
+    made = 0
     timeline: list[dict] = []
     errors: list[str] = []
     for item in items:
@@ -290,19 +342,27 @@ def _render_planned_photos(job_id: str, items: list[dict], photo_mode: str, dire
         raise_if_cancelled()
         seconds = float(item["duration"]) + PHOTO_RENDER_EXTRA
         important = len([t for t in timeline if t["kind"] == "photo"]) < settings.max_veo_photos
+        made += 1
         try:
             make_photo_clip(Path(item["photo"]), Path(item["path"]), photo_mode, important, direction, seconds=seconds)
         except RuntimeError as exc:
             errors.append(str(exc))
             db.add_error(f"사진을 건너뜀: {item['name']} — {exc}", job_id)
+            if steps:
+                steps.tick("photo_motion", made, len(photos), f"{item['name']}은 열지 못해 뺐습니다.")
             continue
         item["source_duration"] = seconds
         timeline.append(item)
+        if steps:
+            steps.tick("photo_motion", made, len(photos), f"{made}/{len(photos)}장 만듦 ({item['name']})")
     if photos and errors and len(errors) == len(photos) and not any(t["kind"] == "video" for t in timeline):
         # 사진만 있는데 한 장도 못 만들었으면 가짜로 넘어가지 않고 멈춥니다.
         raise RuntimeError(errors[0])
     if errors:
         db.add_progress(job_id, None, "photos", 70, f"사진 {len(errors)}장은 열지 못해 빼고 길이를 다시 맞췄습니다.")
+    if photos and steps:
+        skipped = f", {len(errors)}장은 열지 못해 뺐습니다" if errors else ""
+        steps.finish("photo_motion", f"사진 {len(photos) - len(errors)}장을 영상으로 만들었습니다{skipped}.")
     return timeline
 
 

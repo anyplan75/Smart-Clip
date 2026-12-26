@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Smart-Clip. All Rights Reserved.
 """자동편집 타임라인 계획을 세웁니다. 렌더링이나 외부 AI 없이 계산만 합니다.
 
-1. 편집 길이: 화면에서 고른 길이(30·60·90·180초). 「음악에 맞춤」이면 음악 길이, 음악이 없으면 60초.
+1. 편집 길이: 화면에서 넣은 분·초 길이(5초~60분, 「1:15」처럼 분:초도 됨). 「음악에 맞춤」이면 음악 길이, 음악이 없으면 60초.
+   총 길이는 프레임 단위로 맞춥니다. 30·60fps는 넣은 값과 똑같고, 29.97·23.976fps는 가장 가까운 프레임(1프레임 안 차이)입니다.
 2. 장면 길이(리듬): 레퍼런스 스타일 카드의 평균 컷 길이 → 컷 속도 글 → 편집 길이 순으로 정하고, 음악 박자가 있으면 박자 몇 개 길이로 맞춥니다.
 3. 사진 몫: 편집 길이의 약 30%(영상이 없으면 전부). 나머지는 영상 장면에 씁니다.
 4. 영상 장면과 사진을 고르게 섞고, 모든 길이를 프레임 단위로 맞춰 총 길이가 편집 길이와 같게 합니다.
@@ -19,16 +20,46 @@ MUSIC_FALLBACK_SEC = 60.0
 MIN_ITEM_SEC = 0.5
 
 
+MIN_TARGET_SEC = 5.0
+MAX_TARGET_SEC = 3600.0
+
+
+def parse_length(raw: str) -> float | None:
+    """「75」, 「75.5」, 「1:15」(분:초)를 초로 바꿉니다. 길이가 아니면 None."""
+    text = raw.strip()
+    if ":" in text:
+        minutes, _, seconds = text.partition(":")
+        try:
+            m, s = int(minutes or 0), float(seconds or 0)
+        except ValueError:
+            return None
+        if m < 0 or not 0 <= s < 60:
+            return None
+        return m * 60 + s
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def length_label(seconds: float) -> str:
+    m, s = divmod(seconds, 60)
+    s_text = f"{s:g}"
+    if m and s:
+        return f"{int(m)}분 {s_text}초"
+    if m:
+        return f"{int(m)}분"
+    return f"{s_text}초"
+
+
 def target_seconds(length_option: object, music_seconds: float | None) -> tuple[float, str]:
     raw = str(length_option or "music").strip()
     if raw in LENGTH_SECONDS:
         return float(LENGTH_SECONDS[raw]), f"편집 길이 {LENGTH_SECONDS[raw]}초"
-    try:
-        value = float(raw)
-        if value > 0:
-            return max(5.0, value), f"편집 길이 {value:g}초"
-    except ValueError:
-        pass
+    value = parse_length(raw)
+    if value is not None and value > 0:
+        value = min(MAX_TARGET_SEC, max(MIN_TARGET_SEC, value))
+        return value, f"편집 길이 {length_label(value)}(직접 지정)"
     if music_seconds and music_seconds > 1:
         return float(music_seconds), f"음악 길이에 맞춤({music_seconds:.1f}초)"
     return MUSIC_FALLBACK_SEC, f"음악이 없어 {MUSIC_FALLBACK_SEC:g}초로 맞춤"
@@ -174,7 +205,9 @@ def build_edit_plan(
     fps: str = "30",
     analyze=analyze_sources,
     select=select_photos,
+    tracker=None,
 ) -> dict:
+    """tracker(edit_steps.StepTracker)를 넘기면 사진 고르기·장면 고르기 진행 개수를 서버에 남깁니다."""
     target, target_why = target_seconds(options.get("length"), music_seconds)
     scene_len, scene_why = scene_seconds(target, style_card, beats)
     videos = list(scan.get("videos") or [])
@@ -182,15 +215,43 @@ def build_edit_plan(
     photo_sec = min(5.0, max(3.0, scene_len))
     share = 0.3 if videos else 1.0
     budget = photo_budget(target, len(photos), photo_sec, share)
-    photo_report = select(photos, budget, root=root) if budget else {"total": len(photos), "budget": 0, "selected": []}
+    if budget:
+        if tracker:
+            tracker.start("photo_pick", f"사진 {len(photos)}장에서 흐림·중복을 빼고 {budget}장을 고르는 중", total=len(photos))
+            photo_report = select(
+                photos, budget, root=root, progress=lambda d, t: tracker.tick("photo_pick", d, t, f"사진 {d}/{t}장 살펴봄")
+            )
+        else:
+            photo_report = select(photos, budget, root=root)
+    else:
+        photo_report = {"total": len(photos), "budget": 0, "selected": []}
     chosen_photos = list(photo_report.get("selected") or [])
+    if tracker:
+        if budget:
+            tracker.finish("photo_pick", f"사진 {len(photos)}장 중 {len(chosen_photos)}장을 골랐습니다.")
+        else:
+            tracker.skip("photo_pick", "넣을 사진이 없습니다.")
     video_time = max(0.0, target - len(chosen_photos) * photo_sec)
     scene_count = int(video_time / scene_len + 0.5) if videos and video_time >= MIN_ITEM_SEC else 0
     if videos and video_time >= MIN_ITEM_SEC:
         scene_count = max(1, scene_count)
     extract_set = set(scan.get("extract_videos") or [])
-    sources = analyze(videos, extract_set, scan.get("clips_meta")) if scene_count else []
+    if scene_count and tracker:
+        tracker.start("scene_pick", f"영상 {len(videos)}개에서 좋은 장면 {scene_count}개를 고르는 중", total=len(videos))
+        sources = analyze(
+            videos,
+            extract_set,
+            scan.get("clips_meta"),
+            progress=lambda d, t: tracker.tick("scene_pick", d, t, f"영상 {d}/{t}개 살펴봄"),
+        )
+    else:
+        sources = analyze(videos, extract_set, scan.get("clips_meta")) if scene_count else []
     scene_report = pick_scenes(sources, scene_count, scene_len)
+    if tracker:
+        if scene_count:
+            tracker.finish("scene_pick", f"영상 {len(videos)}개 중 장면 {len(scene_report.get('scenes') or [])}개를 골랐습니다.")
+        else:
+            tracker.skip("scene_pick", "넣을 영상이 없습니다.")
     scene_items = [_scene_item(c, scene_len, root) for c in scene_report.pop("scenes")]
     photo_items = []
     for idx, photo in enumerate(chosen_photos, start=1):
