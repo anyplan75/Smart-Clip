@@ -4,12 +4,14 @@ from app.errors import short_error
 from app.youtube import playlist_entry_title, playlist_ydl_opts, skip_playlist_entry
 
 
-def test_skip_only_private_or_deleted():
+def test_skip_private_deleted_or_untitled():
     assert skip_playlist_entry(None)
     assert skip_playlist_entry({"title": "[Private video]", "id": "priv"})
     assert skip_playlist_entry({"title": "[Deleted video]", "id": "gone"})
     assert skip_playlist_entry({"title": "설교", "availability": "private", "id": "priv2"})
-    assert not skip_playlist_entry({"title": "", "id": "abc"})
+    assert skip_playlist_entry({"title": "", "id": "abc"})
+    assert skip_playlist_entry({"title": "youtube video #abc12345678", "id": "abc12345678"})
+    assert skip_playlist_entry({"title": "abc12345678", "id": "abc12345678"})
     assert not skip_playlist_entry({"title": "Untitled", "id": "abc"})
     assert not skip_playlist_entry({"title": "주일예배", "id": "abc"})
 

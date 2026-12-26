@@ -51,6 +51,26 @@ export type EditJob = {
   errors: { message: string }[];
   progress: { percent: number; message: string; stage: string } | null;
   bgm: { id: string; path: string; title: string; selected: number }[];
+  steps?: EditStep[];
+  percent?: number;
+  result?: {
+    folder: string;
+    mac_folder: string;
+    files: { label: string; path: string; mac_path: string; exists: boolean }[];
+  };
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type EditStep = {
+  id: string;
+  label: string;
+  status: "pending" | "running" | "done" | "skipped" | "failed";
+  done: number | null;
+  total: number | null;
+  detail: string;
+  started_at: string | null;
+  finished_at: string | null;
 };
 
 export type Preset = {
@@ -145,6 +165,7 @@ export type JobSummary = {
   done_count: number;
   failed_count: number;
   waiting_count: number;
+  skipped_count?: number;
 };
 
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
@@ -175,6 +196,7 @@ export function summariesFromJobs(jobs: Job[], summaries?: JobSummary[]): JobSum
       done_count: videos.filter((item) => item.status === "analyzed" || item.status === "saved").length,
       failed_count: videos.filter((item) => item.status === "failed" || item.status === "cancelled").length,
       waiting_count: videos.filter((item) => ["queued", "retry", "running"].includes(item.status)).length,
+      skipped_count: videos.filter((item) => item.status === "skipped").length,
     };
   });
 }

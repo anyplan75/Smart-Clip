@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from yt_dlp import YoutubeDL
 
@@ -87,14 +88,30 @@ def playlist_entry_title(entry: dict[str, Any] | None) -> str:
     return str(entry.get("id") or "").strip()
 
 
+def title_missing(title: str | None, video_id: str | None = None) -> bool:
+    """제목이 없거나, 유튜브가 비공개 영상에 붙인 가짜 제목이면 제목 없음으로 봅니다."""
+    text = str(title or "").strip()
+    if not text:
+        return True
+    lowered = text.lower()
+    if lowered.startswith("youtube video #"):
+        return True
+    vid = str(video_id or "").strip()
+    if vid and text == vid:
+        return True
+    return False
+
+
 def skip_playlist_entry(entry: dict[str, Any] | None) -> bool:
-    """삭제·비공개 영상만 대기열에서 뺍니다. 제목이 없어도 id가 있으면 남깁니다."""
+    """삭제·비공개·제목 없는 영상은 대기열에서 뺍니다."""
     if not entry:
         return True
     title = str(entry.get("title") or entry.get("fulltitle") or "").strip()
     lowered = title.lower()
     availability = str(entry.get("availability") or "").strip().lower()
     if availability == "private":
+        return True
+    if title_missing(title, str(entry.get("id") or "")):
         return True
     markers = (
         "[private video]",
@@ -185,6 +202,33 @@ def playlist_ydl_opts() -> dict[str, Any]:
 def _extract_playlist(url: str) -> dict | None:
     with YoutubeDL(playlist_ydl_opts()) as ydl:
         return ydl.extract_info(url, download=False)
+
+
+def is_playlist_only(url: str) -> bool:
+    """영상 번호 없이 재생목록(list=)만 있는 주소인지 봅니다."""
+    parsed = urlparse((url or "").strip())
+    query = parse_qs(parsed.query)
+    if "list" not in query or "v" in query:
+        return False
+    host = (parsed.hostname or "").lower()
+    return not (host.endswith("youtu.be") and parsed.path.strip("/"))
+
+
+def first_playlist_video(url: str) -> str:
+    """재생목록의 첫 영상 주소만 돌려줍니다. 목록 전체를 하나씩 읽지 않습니다."""
+    opts = playlist_ydl_opts()
+    opts["playlist_items"] = "1"
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False) or {}
+    for entry in info.get("entries") or []:
+        if not entry:
+            continue
+        link = str(entry.get("url") or "")
+        if link.startswith("http"):
+            return link
+        if entry.get("id"):
+            return f"https://www.youtube.com/watch?v={entry['id']}"
+    raise RuntimeError("재생목록에서 영상을 찾지 못했습니다. 레퍼런스에는 영상 주소 하나를 넣어 주세요.")
 
 
 def _extract(url: str, download: bool, opts: dict | None = None) -> dict | None:
@@ -318,6 +362,8 @@ def download_temp_preview(url: str, dest: Path) -> Path:
             "outtmpl": str(dest),
             "merge_output_format": "mp4",
             "noplaylist": True,
+            # 레퍼런스에 재생목록 주소를 넣어도 목록 전체를 훑지 않고 첫 영상 하나만 받습니다.
+            "playlist_items": "1",
         }
     )
     try:

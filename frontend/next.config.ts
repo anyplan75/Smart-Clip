@@ -3,6 +3,8 @@ import type { NextConfig } from "next";
 const capacitor = process.env.CAPACITOR_BUILD === "1";
 
 const nextConfig: NextConfig = {
+  // 개발 화면을 127.0.0.1로 열어도 버튼이 동작하게 합니다.
+  allowedDevOrigins: ["127.0.0.1"],
   productionBrowserSourceMaps: false,
   poweredByHeader: false,
   output: capacitor ? "export" : undefined,

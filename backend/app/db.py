@@ -169,6 +169,7 @@ def init_db() -> None:
             _ensure_preset_columns(conn)
             _ensure_blueprint_columns(conn)
             _ensure_candidate_columns(conn)
+            _ensure_edit_job_columns(conn)
             conn.commit()
         finally:
             conn.close()
@@ -180,6 +181,12 @@ def _ensure_preset_columns(conn: sqlite3.Connection) -> None:
         if column == "criteria" or column in existing:
             continue
         conn.execute(f"ALTER TABLE {PRESETS} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+
+
+def _ensure_edit_job_columns(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({EDIT_JOBS})")}
+    if "steps_json" not in existing:
+        conn.execute(f"ALTER TABLE {EDIT_JOBS} ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'")
 
 
 def _ensure_blueprint_columns(conn: sqlite3.Connection) -> None:
@@ -259,7 +266,8 @@ def job_counts(job_id: str) -> dict[str, int]:
     done = sum(1 for item in videos if item.get("status") in {"analyzed", "saved"})
     failed = sum(1 for item in videos if item.get("status") in {"failed", "cancelled"})
     waiting = sum(1 for item in videos if item.get("status") in {"queued", "retry", "running"})
-    return {"video_count": total, "done_count": done, "failed_count": failed, "waiting_count": waiting}
+    skipped = sum(1 for item in videos if item.get("status") == "skipped")
+    return {"video_count": total, "done_count": done, "failed_count": failed, "waiting_count": waiting, "skipped_count": skipped}
 
 
 def job_summary(job_id: str) -> dict[str, Any] | None:
@@ -580,7 +588,8 @@ def job_snapshot(job_id: str) -> dict[str, Any] | None:
         item["message_short"] = short_error(item.get("message"))
     job["errors"] = errors
     job["progress"] = latest_progress(job_id)
-    job["excluded_count"] = int((job["settings"] or {}).get("excluded_count") or 0)
+    skipped = sum(1 for video in videos if video.get("status") == "skipped")
+    job["excluded_count"] = int((job["settings"] or {}).get("excluded_count") or 0) + skipped
     return job
 
 
@@ -781,8 +790,43 @@ def edit_snapshot(job_id: str) -> dict[str, Any] | None:
     if not job:
         return None
     job["settings"] = json.loads(job.pop("settings_json") or "{}")
-    job["scan"] = json.loads(job.pop("scan_json") or "{}")
+    scan = json.loads(job.pop("scan_json") or "{}")
+    # 화면이 1~2초마다 다시 받으므로, 수백·수천 개인 파일 목록은 빼고 개수만 보냅니다.
+    job["scan"] = {k: v for k, v in scan.items() if k not in SNAPSHOT_HEAVY_SCAN_KEYS}
+    job["steps"] = json.loads(job.pop("steps_json", None) or "[]")
     job["errors"] = list_errors(job_id)
     job["progress"] = latest_progress(job_id)
     job["bgm"] = list_bgm(job_id)
     return job
+
+
+SNAPSHOT_HEAVY_SCAN_KEYS = {"videos", "photos", "extract_videos", "clips_meta"}
+
+
+def latest_edit_job() -> dict[str, Any] | None:
+    jobs = list_edit_jobs(1)
+    return edit_snapshot(jobs[0]["id"]) if jobs else None
+
+
+def stop_edit_job(job_id: str, message: str, status: str = "cancelled") -> bool:
+    """자동편집을 멈춘 상태로 남깁니다. 이미 만든 파일은 건드리지 않습니다."""
+    job = get_edit_job(job_id)
+    if not job or job["status"] not in {"queued", "working"}:
+        return False
+    steps = json.loads(job.get("steps_json") or "[]")
+    for step in steps:
+        if step.get("status") == "running":
+            step["status"] = "failed"
+            step["detail"] = message
+    update_edit_job(job_id, status=status, message=message, steps_json=json.dumps(steps, ensure_ascii=False))
+    add_error(message, job_id)
+    # 멈춘 자리의 진행률을 그대로 두어, 화면 막대가 다 끝난 것처럼 보이지 않게 합니다.
+    last = latest_progress(job_id) or {}
+    add_progress(job_id, None, status, int(last.get("percent") or 0), message)
+    return True
+
+
+def mark_interrupted_edit_jobs(message: str) -> int:
+    """서버가 꺼질 때 돌던 자동편집은 이어서 돌 수 없으므로, 화면에 멈춘 이유를 남깁니다."""
+    stuck = [j for j in list_edit_jobs(200) if j["status"] == "working"]
+    return sum(1 for job in stuck if stop_edit_job(job["id"], message, status="failed"))

@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import unicodedata
 from pathlib import Path
 
 from .config import settings
@@ -16,6 +18,90 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".raw", ".dng", ".cr2", ".nef", ".arw"}
 CLIP_NAME = re.compile(r"^\d{2}_\[점수\d+\]_")
 SKIP_DIRS = {"_generated_clips", "_generated_bgm", ".git"}
+FOOTAGE_DIR = "촬영영상"
+PHOTO_DIR = "촬영사진"
+JUNK_NAMES = {"thumbs.db", "desktop.ini", "icon\r"}
+
+
+def _nfc(name: str) -> str:
+    return unicodedata.normalize("NFC", name)
+
+
+def is_junk_name(name: str) -> bool:
+    """숨김 파일, 맥이 만든 ._ 파일, .smbdelete 같은 지울 때 남는 파일은 편집에 넣지 않습니다."""
+    if not name or name.startswith(".") or name.startswith("~$"):
+        return True
+    lowered = name.lower()
+    return lowered in JUNK_NAMES or ".smbdelete" in lowered
+
+
+def find_named_folders(folder: Path, name: str) -> list[Path]:
+    """프로젝트 폴더 아래에서 이름이 name인 폴더를 찾습니다. 맥 한글 이름도 같은 이름으로 봅니다."""
+    found: list[Path] = []
+    if not folder.exists() or not folder.is_dir():
+        return found
+    target = _nfc(name)
+    for current, dirs, _files in os.walk(folder):
+        keep = []
+        for child in sorted(dirs):
+            if is_junk_name(child) or child in SKIP_DIRS:
+                continue
+            if _nfc(child) == target:
+                # 찾은 폴더 안은 따로 다 모으므로 더 내려가지 않습니다.
+                found.append(Path(current) / child)
+                continue
+            keep.append(child)
+        dirs[:] = keep
+    return sorted(found, key=lambda path: str(path))
+
+
+def find_footage_folders(folder: Path) -> list[Path]:
+    return find_named_folders(folder, FOOTAGE_DIR)
+
+
+def find_photo_folders(folder: Path) -> list[Path]:
+    return find_named_folders(folder, PHOTO_DIR)
+
+
+def _collect_media(roots: list[Path], kind: str) -> list[str]:
+    """찾은 폴더와 그 아래 모든 하위 폴더에서 한 종류의 파일만 모읍니다."""
+    items: list[str] = []
+    seen: set[str] = set()
+    for root in roots:
+        for current, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if not is_junk_name(d) and d not in SKIP_DIRS)
+            for name in sorted(files):
+                if is_junk_name(name):
+                    continue
+                path = Path(current) / name
+                if media_kind(path) != kind:
+                    continue
+                try:
+                    if path.stat().st_size <= 0:
+                        continue
+                except OSError:
+                    continue
+                key = str(path.resolve())
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append(str(path))
+    return items
+
+
+def footage_videos(folder: Path) -> list[str]:
+    """촬영영상 폴더(하위 폴더 포함) 안의 영상만 모읍니다. 폴더가 없으면 빈 목록입니다."""
+    return _collect_media(find_footage_folders(folder), "video")
+
+
+def shoot_photos(folder: Path) -> list[str]:
+    """촬영사진 폴더(하위 폴더 포함) 안의 사진만 모읍니다. 폴더가 없으면 빈 목록입니다."""
+    return _collect_media(find_photo_folders(folder), "photo")
+
+
+def shoot_photo_videos(folder: Path) -> list[str]:
+    """촬영사진 폴더(하위 폴더 포함) 안에 섞여 있는 영상도 영상으로 씁니다."""
+    return _collect_media(find_photo_folders(folder), "video")
 
 
 def _safe_under(root: Path, target: Path) -> Path:
@@ -46,7 +132,7 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
     if not folder.exists() or not folder.is_dir():
         raise RuntimeError("고른 폴더를 찾지 못했습니다. NAS 연결과 경로를 확인해 주세요.")
     for item in sorted(folder.iterdir()):
-        if item.name.startswith("."):
+        if is_junk_name(item.name):
             continue
         if item.is_dir():
             continue
@@ -60,6 +146,21 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
             videos.append(str(item))
         else:
             photos.append(str(item))
+    # 추출 영상 폴더 안에 촬영영상·촬영사진 폴더가 있으면 하위 폴더까지 모아 편집에 넣습니다.
+    extract_videos = list(videos)
+    footage = footage_videos(folder)
+    shoot_videos = shoot_photo_videos(folder)
+    known = set(videos)
+    for path in footage + shoot_videos:
+        if path not in known:
+            videos.append(path)
+            known.add(path)
+    shoot = shoot_photos(folder)
+    known_photos = set(photos)
+    for path in shoot:
+        if path not in known_photos:
+            photos.append(path)
+            known_photos.add(path)
     if videos and photos:
         mix = "mixed"
     elif photos:
@@ -88,7 +189,11 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
         "video_count": len(videos),
         "photo_count": len(photos),
         "skipped_clips": skipped_clips,
+        "footage_count": len(footage),
+        "shoot_photo_count": len(shoot),
+        "shoot_video_count": len(shoot_videos),
         "videos": videos,
+        "extract_videos": extract_videos,
         "photos": photos,
         "has_photos": bool(photos),
         "style_card": style_card,

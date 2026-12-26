@@ -29,7 +29,7 @@ class Settings:
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "").strip()
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini"
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip() or "claude-sonnet-4-5"
+    anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6").strip() or "claude-sonnet-4-6"
     lyria_model: str = os.getenv("LYRIA_MODEL", "lyria-4").strip() or "lyria-4"
     veo_model: str = os.getenv("VEO_MODEL", "veo-3.0-generate-preview").strip() or "veo-3.0-generate-preview"
     nas_output_path: str = os.getenv("NAS_OUTPUT_PATH", "").strip()
@@ -39,6 +39,8 @@ class Settings:
     mac_nas_mount_path: str = os.getenv("MAC_NAS_MOUNT_PATH", "").strip()
     worker_concurrency: int = min(2, _int("MAX_CONCURRENT_JOBS", _int("WORKER_CONCURRENCY", 2)))
     max_veo_photos: int = min(20, _int("MAX_VEO_PHOTOS", 5))
+    # 자동편집에 넣을 사진 수 상한입니다. 편집 길이의 약 30%만 사진(한 장 4초)으로 채웁니다.
+    max_stage2_photos: int = min(120, _int("MAX_STAGE2_PHOTOS", 40))
     # 레퍼런스 전체를 제미나이에 넣으면 비용이 커지므로 앞부분만 분석합니다. 기본 3분.
     reference_max_duration_sec: int = _int("REFERENCE_MAX_DURATION_SEC", 180)
     whisper_model: str = os.getenv("WHISPER_MODEL", "small").strip() or "small"

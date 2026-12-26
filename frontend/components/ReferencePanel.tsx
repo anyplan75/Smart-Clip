@@ -21,6 +21,17 @@ type Props = {
   allowDrop?: boolean;
 };
 
+/** 영상 번호 없이 재생목록(list=)만 있는 유튜브 주소인지 봅니다. */
+function isPlaylistOnly(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim());
+    if (!url.searchParams.get("list") || url.searchParams.get("v")) return false;
+    return !(url.hostname.endsWith("youtu.be") && url.pathname.replace(/\//g, ""));
+  } catch {
+    return false;
+  }
+}
+
 function syncCardFromSections(card: Record<string, unknown>, sections: StyleCardSections): Record<string, unknown> {
   const next = JSON.parse(JSON.stringify(card)) as Record<string, unknown>;
   const extract = (next.extract as Record<string, Record<string, unknown>>) || {};
@@ -111,6 +122,9 @@ export function ReferencePanel({
         value={referenceUrl}
         onChange={(e) => onReferenceUrl(e.target.value)}
       />
+      {isPlaylistOnly(referenceUrl) ? (
+        <p className="text-xs text-amber-300">재생목록 주소입니다. 목록의 첫 영상 하나만 받아 스타일 카드를 만듭니다.</p>
+      ) : null}
       {allowDrop ? (
         <div
           className="rounded-lg border border-slate-700 bg-slate-950/50 p-3 text-sm text-slate-400"

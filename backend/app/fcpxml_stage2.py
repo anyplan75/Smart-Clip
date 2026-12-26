@@ -52,17 +52,21 @@ def write_stage2_fcpxml(
     offset = 0.0
     for idx, clip in enumerate(clips, start=1):
         asset_id = f"a{idx}"
-        src = Path(clip["path"]).name
+        src = clip.get("src") or Path(clip["path"]).name
         duration = max(float(frame), float(clip.get("duration") or 0.1))
+        # 원본은 자르지 않고, 원본 안의 시작점(start)과 길이(duration)만 타임라인에 적습니다.
+        start = max(0.0, float(clip.get("start") or 0.0))
+        source_len = max(start + duration, float(clip.get("source_duration") or 0.0))
         resources.append(
             f'<asset id="{asset_id}" name="{escape(clip.get("name") or src)}" src="{escape(src)}" '
-            f'start="0s" duration="{seconds_to_fraction(duration, fps_label)}" hasVideo="1" hasAudio="1" format="r1"/>'
+            f'start="0s" duration="{seconds_to_fraction(source_len, fps_label)}" hasVideo="1" hasAudio="1" format="r1"/>'
         )
         marker = escape(clip.get("reason") or clip.get("name") or "구간")
         spine.append(
             f'<asset-clip name="{escape(clip.get("name") or src)}" ref="{asset_id}" '
-            f'offset="{seconds_to_fraction(offset, fps_label)}" duration="{seconds_to_fraction(duration, fps_label)}" start="0s">'
-            f'<marker start="0s" duration="{seconds_to_fraction(float(frame), fps_label)}" value="{marker}"/>'
+            f'offset="{seconds_to_fraction(offset, fps_label)}" duration="{seconds_to_fraction(duration, fps_label)}" '
+            f'start="{seconds_to_fraction(start, fps_label)}">'
+            f'<marker start="{seconds_to_fraction(start, fps_label)}" duration="{seconds_to_fraction(float(frame), fps_label)}" value="{marker}"/>'
             f"</asset-clip>"
         )
         offset += duration
@@ -76,7 +80,7 @@ def write_stage2_fcpxml(
                 f'start="0s" ref="r1"/>'
             )
     if music:
-        music_name = Path(music["path"]).name
+        music_name = music.get("src") or Path(music["path"]).name
         resources.append(
             f'<asset id="bgm1" name="{escape(music.get("title") or music_name)}" src="{escape(music_name)}" '
             f'start="0s" duration="{seconds_to_fraction(offset, fps_label)}" hasVideo="0" hasAudio="1"/>'
@@ -136,3 +140,14 @@ def validate_fcpxml(path: Path) -> None:
         ET.parse(path)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"FCPXML을 읽지 못했습니다: {exc}") from exc
+
+
+def timeline_shape(path: Path) -> dict:
+    """타임라인 길이와 장면 수를 읽습니다. 검토안이 장면을 빼먹거나 길이를 바꿨는지 비교할 때 씁니다."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(path).getroot()
+    seq = root.find(".//sequence")
+    spine = root.find(".//spine")
+    clips = [el for el in (spine if spine is not None else []) if el.tag in ("asset-clip", "clip", "video") and el.get("lane") is None]
+    return {"duration": seq.get("duration") if seq is not None else None, "clips": len(clips)}

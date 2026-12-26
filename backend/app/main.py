@@ -19,7 +19,8 @@ from .config import ensure_data_dirs, settings
 from .hardware import detect_hardware
 from .keys import gemini_ready
 from .nas import nas_status, system_status
-from .nas_library import list_nas_folders, resolve_source_folder, scan_folder
+from .edit_steps import overall_percent
+from .nas_library import list_nas_folders, resolve_source_folder, scan_folder, to_mac_path
 from .cookie_settings import cookie_status, save_cookie_settings
 from .nas_path import (
     DEFAULT_ENTERED_PATH,
@@ -506,22 +507,61 @@ def create_edit_job(body: EditBody) -> dict:
     if scan.get("style_card") and not payload.get("style_card"):
         payload["style_card"] = scan["style_card"]
     job_id = db.create_edit_job(str(folder), payload, scan)
-    return {"job_id": job_id, "job": db.edit_snapshot(job_id)}
+    return {"job_id": job_id, "job": _edit_view(db.edit_snapshot(job_id))}
+
+
+def _edit_view(snap: dict | None) -> dict | None:
+    """끝난 자동편집이면 결과 파일 위치(NAS 경로와 맥에서 여는 경로)를 붙입니다."""
+    if not snap:
+        return snap
+    status = snap.get("status")
+    if status == "done":
+        snap["percent"] = 100
+    elif snap.get("steps"):
+        snap["percent"] = overall_percent(snap["steps"])
+    else:
+        snap["percent"] = int((snap.get("progress") or {}).get("percent") or 0)
+    out = snap.get("output_dir")
+    if snap.get("status") == "done" and out:
+        folder = Path(out)
+        # 작업별 이름(예: [Smart-Clip]_timeline_<작업ID 8자리>.fcpxml)을 쓰고, 예전 작업은 옛 이름을 씁니다.
+        made = (snap.get("scan") or {}).get("result_files") or {}
+        files = [
+            ("Final Cut Pro 타임라인", Path(made.get("timeline") or folder / "timeline.fcpxml")),
+            ("요약", Path(made.get("summary") or folder / "summary.md")),
+            ("사진 영상·고른 이유 기록", folder / "_generated_clips"),
+            ("배경음악", folder / "_generated_bgm"),
+        ]
+        snap["result"] = {
+            "folder": str(folder),
+            "mac_folder": to_mac_path(str(folder)),
+            "files": [
+                {"label": label, "path": str(path), "mac_path": to_mac_path(str(path)), "exists": path.exists()}
+                for label, path in files
+            ],
+        }
+    return snap
 
 
 @app.get("/api/stage2/jobs")
 def edit_jobs() -> dict:
     items = []
     for job in db.list_edit_jobs(20):
-        snap = db.edit_snapshot(job["id"])
+        snap = _edit_view(db.edit_snapshot(job["id"]))
         if snap:
             items.append(snap)
     return {"jobs": items}
 
 
+@app.get("/api/stage2/jobs/latest")
+def edit_job_latest() -> dict:
+    """화면을 다시 열면 서버에 저장된 마지막 자동편집을 이어서 보여 줍니다."""
+    return {"job": _edit_view(db.latest_edit_job())}
+
+
 @app.get("/api/stage2/jobs/{job_id}")
 def edit_job_detail(job_id: str) -> dict:
-    snap = db.edit_snapshot(job_id)
+    snap = _edit_view(db.edit_snapshot(job_id))
     if not snap:
         raise HTTPException(status_code=404, detail="자동편집 작업을 찾지 못했습니다.")
     return snap
@@ -535,7 +575,7 @@ async def edit_job_events(job_id: str):
     async def gen():
         last = ""
         while True:
-            snap = db.edit_snapshot(job_id)
+            snap = _edit_view(db.edit_snapshot(job_id))
             payload = json.dumps(snap, ensure_ascii=False)
             if payload != last:
                 yield f"data: {payload}\n\n"
@@ -553,7 +593,7 @@ def choose_bgm(job_id: str, bgm_id: str) -> dict:
     if not db.get_edit_job(job_id):
         raise HTTPException(status_code=404, detail="자동편집 작업을 찾지 못했습니다.")
     db.select_bgm(job_id, bgm_id)
-    return {"job": db.edit_snapshot(job_id)}
+    return {"job": _edit_view(db.edit_snapshot(job_id))}
 
 
 @app.get("/api/thumbs/{name}")
