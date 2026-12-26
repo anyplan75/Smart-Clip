@@ -87,14 +87,30 @@ def playlist_entry_title(entry: dict[str, Any] | None) -> str:
     return str(entry.get("id") or "").strip()
 
 
+def title_missing(title: str | None, video_id: str | None = None) -> bool:
+    """제목이 없거나, 유튜브가 비공개 영상에 붙인 가짜 제목이면 제목 없음으로 봅니다."""
+    text = str(title or "").strip()
+    if not text:
+        return True
+    lowered = text.lower()
+    if lowered.startswith("youtube video #"):
+        return True
+    vid = str(video_id or "").strip()
+    if vid and text == vid:
+        return True
+    return False
+
+
 def skip_playlist_entry(entry: dict[str, Any] | None) -> bool:
-    """삭제·비공개 영상만 대기열에서 뺍니다. 제목이 없어도 id가 있으면 남깁니다."""
+    """삭제·비공개·제목 없는 영상은 대기열에서 뺍니다."""
     if not entry:
         return True
     title = str(entry.get("title") or entry.get("fulltitle") or "").strip()
     lowered = title.lower()
     availability = str(entry.get("availability") or "").strip().lower()
     if availability == "private":
+        return True
+    if title_missing(title, str(entry.get("id") or "")):
         return True
     markers = (
         "[private video]",

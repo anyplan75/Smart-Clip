@@ -145,6 +145,7 @@ export type JobSummary = {
   done_count: number;
   failed_count: number;
   waiting_count: number;
+  skipped_count?: number;
 };
 
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
@@ -175,6 +176,7 @@ export function summariesFromJobs(jobs: Job[], summaries?: JobSummary[]): JobSum
       done_count: videos.filter((item) => item.status === "analyzed" || item.status === "saved").length,
       failed_count: videos.filter((item) => item.status === "failed" || item.status === "cancelled").length,
       waiting_count: videos.filter((item) => ["queued", "retry", "running"].includes(item.status)).length,
+      skipped_count: videos.filter((item) => item.status === "skipped").length,
     };
   });
 }

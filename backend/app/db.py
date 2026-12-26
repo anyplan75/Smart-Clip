@@ -259,7 +259,8 @@ def job_counts(job_id: str) -> dict[str, int]:
     done = sum(1 for item in videos if item.get("status") in {"analyzed", "saved"})
     failed = sum(1 for item in videos if item.get("status") in {"failed", "cancelled"})
     waiting = sum(1 for item in videos if item.get("status") in {"queued", "retry", "running"})
-    return {"video_count": total, "done_count": done, "failed_count": failed, "waiting_count": waiting}
+    skipped = sum(1 for item in videos if item.get("status") == "skipped")
+    return {"video_count": total, "done_count": done, "failed_count": failed, "waiting_count": waiting, "skipped_count": skipped}
 
 
 def job_summary(job_id: str) -> dict[str, Any] | None:
@@ -580,7 +581,8 @@ def job_snapshot(job_id: str) -> dict[str, Any] | None:
         item["message_short"] = short_error(item.get("message"))
     job["errors"] = errors
     job["progress"] = latest_progress(job_id)
-    job["excluded_count"] = int((job["settings"] or {}).get("excluded_count") or 0)
+    skipped = sum(1 for video in videos if video.get("status") == "skipped")
+    job["excluded_count"] = int((job["settings"] or {}).get("excluded_count") or 0) + skipped
     return job
 
 

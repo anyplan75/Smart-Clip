@@ -25,6 +25,7 @@ import {
   SystemStatus,
 } from "@/lib/api";
 import { extractYoutubeUrls, NO_YOUTUBE_ERROR } from "@/lib/urls";
+import { sortVideos, type VideoSortMode } from "@/lib/videoSort";
 
 const MODES = [
   { id: "speech", label: "말 중심" },
@@ -37,6 +38,13 @@ const FILTERS = [
   { id: "active", label: "진행/대기" },
   { id: "done", label: "완료" },
   { id: "failed", label: "실패만" },
+  { id: "skipped", label: "제외" },
+] as const;
+
+const SORTS = [
+  { id: "list", label: "목록순" },
+  { id: "date", label: "날짜순" },
+  { id: "name", label: "이름순" },
 ] as const;
 
 const RUNNING = new Set(["queued", "expanding", "analyzing", "extracting"]);
@@ -82,6 +90,7 @@ export default function HomePage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["id"]>("all");
+  const [sortMode, setSortMode] = useState<VideoSortMode>("list");
   const [openErrorId, setOpenErrorId] = useState<string | null>(null);
   const [referenceUrl, setReferenceUrl] = useState("");
   const [referencePath, setReferencePath] = useState("");
@@ -202,17 +211,25 @@ export default function HomePage() {
     const done = videos.filter((item) => item.status === "analyzed" || item.status === "saved").length;
     const failed = videos.filter((item) => item.status === "failed" || item.status === "cancelled").length;
     const waiting = videos.filter((item) => ["queued", "retry", "running"].includes(item.status)).length;
-    return { total, done, waiting, failed };
+    const skipped = videos.filter((item) => item.status === "skipped").length;
+    return { total, done, waiting, failed, skipped };
   }, [videos]);
-  const filtered = videos.filter((item) => {
-    if (filter === "active") return ["queued", "retry", "running"].includes(item.status);
-    if (filter === "done") return item.status === "analyzed" || item.status === "saved";
-    if (filter === "failed") return item.status === "failed" || item.status === "cancelled";
-    return true;
-  });
+  const filtered = sortVideos(
+    videos.filter((item) => {
+      if (filter === "active") return ["queued", "retry", "running"].includes(item.status);
+      if (filter === "done") return item.status === "analyzed" || item.status === "saved";
+      if (filter === "failed") return item.status === "failed" || item.status === "cancelled";
+      if (filter === "skipped") return item.status === "skipped";
+      return true;
+    }),
+    sortMode,
+  );
   const running = Boolean(job && RUNNING.has(job.status));
   const nasOk = Boolean(status?.nas.writable);
-  const review = job?.candidates || [];
+  const review = sortVideos(
+    (job?.candidates || []).map((cand) => ({ ...cand, title: cand.video_title || "" })),
+    sortMode,
+  );
   const cookieLabel =
     cookie?.mode === "off" ? "쿠키 끔" : cookie?.mode === "file" ? "쿠키 파일" : "크롬 쿠키";
 
@@ -498,6 +515,7 @@ export default function HomePage() {
     if (video.status === "analyzed" || video.status === "saved") return "완료";
     if (video.status === "cancelled") return "중단";
     if (video.status === "failed") return "실패";
+    if (video.status === "skipped") return "제외";
     return video.status;
   }
 
@@ -776,12 +794,13 @@ export default function HomePage() {
 
         <section className="flex min-h-[70vh] min-w-0 flex-1 flex-col gap-3 overflow-hidden p-3 md:min-h-0">
           {stage === 1 ? <SavedJobs jobs={savedJobs} openJobId={job?.id || null} onOpen={openSavedJob} /> : null}
-          <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
             {[
               ["전체", counts.total],
               ["완료", counts.done],
               ["대기", counts.waiting],
               ["실패", counts.failed],
+              ["제외", counts.skipped],
             ].map(([label, value]) => (
               <div key={String(label)} className="studio-card p-3">
                 <p className="text-xs text-slate-400">{label}</p>
@@ -813,6 +832,19 @@ export default function HomePage() {
             <button type="button" className="ml-auto rounded-lg border border-[var(--line)] px-2 py-1 text-xs" onClick={retryFailed}>
               실패 다시 시도
             </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-xs text-slate-400">정렬</span>
+            {SORTS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSortMode(item.id)}
+                className={`rounded-full px-2 py-1 text-xs ${sortMode === item.id ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`}
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
           <div className="studio-card h-72 min-h-0 overflow-auto md:h-auto md:flex-1">
             <table className="w-full text-left text-sm">

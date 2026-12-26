@@ -32,6 +32,7 @@ from .youtube import (
     download_temp_preview,
     expand_urls,
     fetch_metadata,
+    title_missing,
 )
 
 _started = False
@@ -153,10 +154,26 @@ def _release_save(video_row_id: str) -> None:
         _saving_videos.discard(video_row_id)
 
 
+def _skip_untitled_queued(job_id: str) -> int:
+    """대기 중인 제목 없는 영상만 건너뜁니다. 이미 실패·완료된 영상은 다시 건드리지 않습니다."""
+    skipped = 0
+    for video in db.list_videos(job_id):
+        if video.get("status") not in {"queued", "retry"}:
+            continue
+        if not title_missing(video.get("title"), video.get("video_id")):
+            continue
+        db.update_video(video["id"], status="skipped", error="제목이 없어 대기열에서 제외했습니다.")
+        skipped += 1
+    if skipped:
+        db.add_progress(job_id, None, "analyzing", 8, f"제목이 없는 영상 {skipped}개를 대기열에서 제외했습니다.")
+    return skipped
+
+
 def _analyze_job(job_id: str) -> None:
     job = db.get_job(job_id)
     if not job or job["status"] not in {"analyzing", "expanding"} or is_cancelled(job_id):
         return
+    _skip_untitled_queued(job_id)
     videos = db.list_videos(job_id)
     if not videos:
         return
@@ -182,7 +199,7 @@ def _analyze_job(job_id: str) -> None:
     if pending or running or unsaved or saving_n:
         return
     failed = [v for v in videos if v["status"] == "failed"]
-    done = [v for v in videos if v["status"] in {"analyzed", "failed", "saved"}]
+    done = [v for v in videos if v["status"] in {"analyzed", "failed", "saved", "skipped"}]
     if len(done) < len(videos):
         return
     try:
@@ -206,6 +223,9 @@ def _process_video(job_id: str, video_row_id: str) -> None:
         return
     if is_cancelled(job_id) or job["status"] == "cancelled":
         db.update_video(video_row_id, status="cancelled", error="작업을 중단했습니다.")
+        return
+    if title_missing(video.get("title"), video.get("video_id")):
+        db.update_video(video_row_id, status="skipped", error="제목이 없어 대기열에서 제외했습니다.")
         return
     settings_obj = json.loads(job["settings_json"])
     attempts = int(video.get("attempts") or 0) + 1
@@ -383,7 +403,11 @@ def retry_failed(job_id: str) -> dict:
     job = db.get_job(job_id)
     if not job:
         raise RuntimeError("작업을 찾지 못했습니다.")
-    failed = [video for video in db.list_videos(job_id) if video["status"] in {"failed", "cancelled"}]
+    failed = [
+        video
+        for video in db.list_videos(job_id)
+        if video["status"] in {"failed", "cancelled"} and not title_missing(video.get("title"), video.get("video_id"))
+    ]
     if not failed:
         raise RuntimeError("다시 시도할 실패 영상이 없습니다.")
     clear_cancelled(job_id)

@@ -1,8 +1,23 @@
 # Copyright (c) 2026 Smart-Clip. All Rights Reserved.
 from pathlib import Path
 
-from app.db import add_candidate, add_video, create_job, get_video, init_db, list_candidates, update_job, update_video
-from app.worker import _save_slots, _video_needs_save, save_analyzed_video
+from app.db import add_candidate, add_video, create_job, get_video, init_db, list_candidates, list_videos, update_job, update_video
+from app.worker import _save_slots, _skip_untitled_queued, _video_needs_save, save_analyzed_video
+
+
+def test_skip_only_queued_untitled_videos(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.config.settings.data_dir", tmp_path)
+    init_db()
+    job_id = create_job(["https://youtu.be/savedone"], {"criteria": "저장"})
+    untitled = add_video(job_id, "https://youtu.be/aaaaaaaaaaa", 1, title="aaaaaaaaaaa", video_id="aaaaaaaaaaa")
+    named = add_video(job_id, "https://youtu.be/bbbbbbbbbbb", 2, title="2026년 1월 4일 주일예배", video_id="bbbbbbbbbbb")
+    failed = add_video(job_id, "https://youtu.be/ccccccccccc", 3, title="youtube video #ccccccccccc", video_id="ccccccccccc")
+    update_video(failed, status="failed", error="private")
+    assert _skip_untitled_queued(job_id) == 1
+    statuses = {video["id"]: video["status"] for video in list_videos(job_id)}
+    assert statuses[untitled] == "skipped"
+    assert statuses[named] == "queued"
+    assert statuses[failed] == "failed"
 
 
 def test_pending_analysis_keeps_one_worker_slot():
