@@ -20,6 +20,7 @@ from .nas import require_nas
 from .nas_library import resolve_source_folder, scan_folder, to_mac_path
 from .direction import edit_direction_text
 from .photo_motion import make_photo_clip
+from .photo_pick import photo_budget, select_photos
 from .cancel import bind_job, raise_if_cancelled, reset_job
 from .reference_flow import get_or_analyze_style_card, load_folder_style_card
 from .style_card import edit_hint_for_stage2, legacy_blueprint
@@ -111,7 +112,10 @@ def _run_job(job_id: str) -> None:
         timeline: list[dict] = []
         photo_mode = options.get("photo_mode") or "kenburns"
         if scan["photos"]:
-            timeline.extend(_photo_clips(job_id, scan["photos"], clips_dir, photo_mode, edit_direction_text(options)))
+            picked = _pick_photos(job_id, scan["photos"], options, folder, clips_dir)
+            scan["photo_pick"] = {k: v for k, v in picked.items() if k != "selected"}
+            scan["photo_pick"]["selected_count"] = len(picked["selected"])
+            timeline.extend(_photo_clips(job_id, picked["selected"], clips_dir, photo_mode, edit_direction_text(options)))
         for video in scan["videos"]:
             timeline.append({"path": video, "name": Path(video).name, "duration": _duration(Path(video)), "reason": "원본 영상"})
 
@@ -273,6 +277,26 @@ def _write_fcpxml_with_retry(path: Path, clips: list[dict], title: str, fps: str
     raise RuntimeError(f"FCPXML을 세 번 고쳐도 검증하지 못했습니다. {last_error}")
 
 
+def _pick_photos(job_id: str, photos: list[str], options: dict, folder: Path, clips_dir: Path) -> dict:
+    """흐리거나 거의 같은 사진을 빼고, 편집 길이에 맞는 장수만 장면이 겹치지 않게 고릅니다."""
+    budget = photo_budget(options.get("length"), len(photos))
+    db.add_progress(job_id, None, "photos", 35, f"사진 {len(photos)}장 중 편집에 넣을 {budget}장을 고르는 중입니다.")
+    raise_if_cancelled()
+    picked = select_photos(photos, budget, root=folder)
+    (clips_dir / "[Smart-Clip]_photo_pick.json").write_text(
+        json.dumps(picked, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    db.add_progress(
+        job_id,
+        None,
+        "photos",
+        38,
+        f"사진 {len(picked['selected'])}장을 골랐습니다. 흐림 {picked['blurry']}장, 노출 나쁨 {picked['bad_exposure']}장, "
+        f"거의 같은 사진 {picked['near_duplicates']}장, 못 연 사진 {picked['unreadable']}장을 뺐습니다.",
+    )
+    return picked
+
+
 def _photo_clips(job_id: str, photos: list[str], clips_dir: Path, photo_mode: str, direction: str) -> list[dict]:
     """사진마다 4초 영상을 만듭니다. 열리지 않는 사진은 건너뛰고 오류로 남깁니다."""
     clips: list[dict] = []
@@ -348,8 +372,9 @@ def _write_summary(path: Path, scan: dict, blueprint: dict, story: dict, music: 
     text = (
         f"# Smart-Clip 자동편집 요약\n\n"
         f"- 폴더 종류: {scan.get('kind')}\n"
-        f"- 영상: {scan.get('video_count')}개 (촬영영상 폴더 {scan.get('footage_count', 0)}개 포함)\n"
+        f"- 영상: {scan.get('video_count')}개 (촬영영상 폴더 {scan.get('footage_count', 0)}개, 촬영사진 폴더 {scan.get('shoot_video_count', 0)}개 포함)\n"
         f"- 사진: {scan.get('photo_count')}개 (촬영사진 폴더 {scan.get('shoot_photo_count', 0)}개 포함)\n"
+        f"- 편집에 넣은 사진: {(scan.get('photo_pick') or {}).get('selected_count', 0)}장\n"
         f"- 분위기: {blueprint.get('mood') or '-'}\n"
         f"- 오프닝: {story.get('opening') or '-'}\n"
         f"- 배경음악: {(music or {}).get('title') or '-'}\n"

@@ -99,6 +99,11 @@ def shoot_photos(folder: Path) -> list[str]:
     return _collect_media(find_photo_folders(folder), "photo")
 
 
+def shoot_photo_videos(folder: Path) -> list[str]:
+    """촬영사진 폴더(하위 폴더 포함) 안에 섞여 있는 영상도 영상으로 씁니다."""
+    return _collect_media(find_photo_folders(folder), "video")
+
+
 def _safe_under(root: Path, target: Path) -> Path:
     resolved = target.expanduser().resolve()
     root_resolved = root.expanduser().resolve()
@@ -143,8 +148,9 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
             photos.append(str(item))
     # 추출 영상 폴더 안에 촬영영상·촬영사진 폴더가 있으면 하위 폴더까지 모아 편집에 넣습니다.
     footage = footage_videos(folder)
+    shoot_videos = shoot_photo_videos(folder)
     known = set(videos)
-    for path in footage:
+    for path in footage + shoot_videos:
         if path not in known:
             videos.append(path)
             known.add(path)
@@ -184,6 +190,7 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
         "skipped_clips": skipped_clips,
         "footage_count": len(footage),
         "shoot_photo_count": len(shoot),
+        "shoot_video_count": len(shoot_videos),
         "videos": videos,
         "photos": photos,
         "has_photos": bool(photos),

@@ -77,7 +77,10 @@ def test_include_shoot_photo_folder_with_subfolders(tmp_path: Path):
     assert scan["shoot_photo_count"] == 4
     assert scan["photo_count"] == 5
     assert names == ["A.JPG", "B.jpeg", "C.png", "D.HEIC", "표지.jpg"]
-    assert scan["video_count"] == 0
+    # 촬영사진 하위 폴더 안 영상은 영상으로 들어가고, 문서는 빠집니다.
+    assert scan["shoot_video_count"] == 1
+    assert scan["video_count"] == 1
+    assert Path(scan["videos"][0]).name == "사진속영상.mp4"
 
 
 def test_junk_files_are_not_used(tmp_path: Path):
@@ -180,6 +183,91 @@ def test_place_media_keeps_project_files_and_never_overwrites(monkeypatch, tmp_p
     text = xml.read_text(encoding="utf-8")
     assert 'src="촬영영상/카메라1/C0054.MP4"' in text
     assert 'src="곡_2.wav"' in text
+
+
+def _scene(kind: int, seed: int):
+    import cv2
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    img = np.zeros((480, 640, 3), np.uint8)
+    colors = [(30, 60, 200), (40, 180, 60), (200, 120, 30), (180, 40, 160), (20, 200, 220), (120, 120, 120)]
+    img[:] = colors[kind % len(colors)]
+    for _ in range(40):
+        x, y = rng.integers(0, 600), rng.integers(0, 440)
+        cv2.rectangle(img, (int(x), int(y)), (int(x) + 40, int(y) + 30), tuple(int(c) for c in rng.integers(0, 255, 3)), -1)
+    if kind % 2:
+        cv2.circle(img, (320, 240), 150, (255, 255, 255), 8)
+    else:
+        cv2.line(img, (0, 0), (639, 479), (0, 0, 0), 12)
+    return img
+
+
+def test_photo_budget_follows_edit_length(monkeypatch):
+    from app import photo_pick
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_stage2_photos", 40)
+    assert photo_pick.photo_budget("30", 568) == 3
+    assert photo_pick.photo_budget("60", 568) == 5
+    assert photo_pick.photo_budget("90", 568) == 7
+    assert photo_pick.photo_budget("180", 568) == 14
+    assert photo_pick.photo_budget("music", 568) == 40
+    assert photo_pick.photo_budget("600", 568) == 40
+    assert photo_pick.photo_budget("60", 2) == 2
+    assert photo_pick.photo_budget("60", 0) == 0
+
+
+def test_select_photos_drops_blur_and_duplicates(tmp_path: Path):
+    import cv2
+
+    from app import photo_pick
+
+    paths = []
+    for kind in range(4):
+        folder = tmp_path / f"행사{kind}"
+        folder.mkdir()
+        img = _scene(kind, kind)
+        sharp = folder / "선명.jpg"
+        cv2.imwrite(str(sharp), img)
+        twin = folder / "연사.jpg"
+        cv2.imwrite(str(twin), img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        paths += [str(sharp), str(twin)]
+    blurry = tmp_path / "행사0" / "흐림.jpg"
+    cv2.imwrite(str(blurry), cv2.GaussianBlur(_scene(5, 9), (0, 0), 12))
+    dark = tmp_path / "행사1" / "어두움.jpg"
+    cv2.imwrite(str(dark), (_scene(4, 7) * 0.05).astype("uint8"))
+    broken = tmp_path / "행사2" / "깨짐.jpg"
+    broken.write_bytes(b"not an image")
+    paths += [str(blurry), str(dark), str(broken)]
+
+    report = photo_pick.select_photos(paths, 10, root=tmp_path)
+    names = [Path(p).parent.name + "/" + Path(p).name for p in report["selected"]]
+    assert report["unreadable"] == 1
+    assert report["bad_exposure"] == 1
+    assert report["blurry"] == 1
+    assert report["near_duplicates"] == 4
+    assert len(report["selected"]) == 4
+    assert not any("흐림" in n or "어두움" in n or "깨짐" in n for n in names)
+    assert len({Path(p).parent.name for p in report["selected"]}) == 4
+    assert report["groups_used"] == 4
+
+
+def test_select_photos_respects_budget_and_spreads_scenes(tmp_path: Path):
+    import cv2
+
+    from app import photo_pick
+
+    paths = []
+    for kind in range(6):
+        for shot in range(3):
+            path = tmp_path / f"장면{kind}_{shot}.jpg"
+            cv2.imwrite(str(path), _scene(kind, kind * 10 + shot))
+            paths.append(str(path))
+    report = photo_pick.select_photos(paths, 3, root=tmp_path)
+    assert len(report["selected"]) == 3
+    picked_scenes = {Path(p).name.split("_")[0] for p in report["selected"]}
+    assert len(picked_scenes) == 3
 
 
 def test_fraction_time_for_2997():
