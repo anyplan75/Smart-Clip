@@ -111,13 +111,7 @@ def _run_job(job_id: str) -> None:
         timeline: list[dict] = []
         photo_mode = options.get("photo_mode") or "kenburns"
         if scan["photos"]:
-            db.add_progress(job_id, None, "photos", 40, "사진을 영상으로 바꾸는 중입니다.")
-            ranked = list(enumerate(scan["photos"]))
-            for idx, photo in ranked:
-                dest = clips_dir / f"photo_{idx+1:02d}.mp4"
-                important = idx < settings.max_veo_photos
-                make_photo_clip(Path(photo), dest, photo_mode, important, edit_direction_text(options))
-                timeline.append({"path": str(dest), "name": dest.name, "duration": 4.0, "reason": "사진 영상화"})
+            timeline.extend(_photo_clips(job_id, scan["photos"], clips_dir, photo_mode, edit_direction_text(options)))
         for video in scan["videos"]:
             timeline.append({"path": video, "name": Path(video).name, "duration": _duration(Path(video)), "reason": "원본 영상"})
 
@@ -191,8 +185,8 @@ def _run_job(job_id: str) -> None:
         titles = story.get("captions") or []
         if story.get("opening"):
             titles = [{"text": story["opening"], "start": 0, "duration": 2}] + titles
+        _place_media_beside_xml(out_dir, timeline, music)
         _write_fcpxml_with_retry(xml_path, timeline, folder.name, fps, width, height, music, titles)
-        _copy_media_beside_xml(out_dir, timeline, music)
         summary = _write_summary(out_dir / "summary.md", scan, blueprint, story, music, xml_path)
         db.add_project(job_id, str(out_dir), summary)
         db.update_edit_job(job_id, status="done", output_dir=str(out_dir), message="자동편집을 마쳤습니다.", scan_json=json.dumps(scan, ensure_ascii=False))
@@ -279,29 +273,83 @@ def _write_fcpxml_with_retry(path: Path, clips: list[dict], title: str, fps: str
     raise RuntimeError(f"FCPXML을 세 번 고쳐도 검증하지 못했습니다. {last_error}")
 
 
-def _copy_media_beside_xml(out_dir: Path, clips: list[dict], music: dict | None) -> None:
-    # 폴더를 옮겨도 파일 이름만으로 열리게, XML 옆에 복사본을 둡니다.
+def _photo_clips(job_id: str, photos: list[str], clips_dir: Path, photo_mode: str, direction: str) -> list[dict]:
+    """사진마다 4초 영상을 만듭니다. 열리지 않는 사진은 건너뛰고 오류로 남깁니다."""
+    clips: list[dict] = []
+    errors: list[str] = []
+    total = len(photos)
+    db.add_progress(job_id, None, "photos", 40, f"사진 {total}장을 영상으로 바꾸는 중입니다.")
+    for idx, photo in enumerate(photos):
+        raise_if_cancelled()
+        dest = clips_dir / f"photo_{idx+1:03d}.mp4"
+        important = idx < settings.max_veo_photos
+        try:
+            make_photo_clip(Path(photo), dest, photo_mode, important, direction)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+            db.add_error(f"사진을 건너뜀: {Path(photo).name} — {exc}", job_id)
+            continue
+        clips.append({"path": str(dest), "name": Path(photo).name, "duration": 4.0, "reason": "사진 영상화"})
+        if (idx + 1) % 20 == 0:
+            db.add_progress(job_id, None, "photos", 40, f"사진 {idx + 1}/{total}장을 영상으로 바꿨습니다.")
+    if not clips and errors:
+        # 한 장도 못 만들었으면 가짜로 넘어가지 않고 멈춥니다.
+        raise RuntimeError(errors[0])
+    if errors:
+        db.add_progress(job_id, None, "photos", 50, f"사진 {len(errors)}장은 열지 못해 건너뛰었습니다.")
+    return clips
+
+
+def _free_dest(out_dir: Path, src: Path) -> Path:
+    """같은 이름의 다른 파일이 이미 있으면 덮어쓰지 않고 새 이름을 고릅니다."""
+    dest = out_dir / src.name
+    n = 2
+    while dest.exists():
+        try:
+            if dest.stat().st_size == src.stat().st_size:
+                return dest
+        except OSError:
+            pass
+        dest = out_dir / f"{src.stem}_{n}{src.suffix}"
+        n += 1
+    return dest
+
+
+def _place_one(out_dir: Path, item: dict) -> None:
+    src = Path(item["path"])
+    try:
+        rel = src.resolve().relative_to(out_dir.resolve())
+    except ValueError:
+        rel = None
+    if rel is not None:
+        # 촬영영상·촬영사진처럼 이미 프로젝트 폴더 안에 있는 파일은 복사하지 않고 그 자리를 가리킵니다.
+        item["src"] = rel.as_posix()
+        return
+    if not src.exists():
+        item["src"] = src.name
+        return
+    dest = _free_dest(out_dir, src)
+    if not dest.exists():
+        shutil.copy2(src, dest)
+    item["path"] = str(dest)
+    item["src"] = dest.name
+
+
+def _place_media_beside_xml(out_dir: Path, clips: list[dict], music: dict | None) -> None:
+    # 폴더를 통째로 옮겨도 열리게, XML에는 프로젝트 폴더 기준 상대 경로를 적습니다.
     for clip in clips:
-        src = Path(clip["path"])
-        dest = out_dir / src.name
-        if src.resolve() != dest.resolve() and src.exists():
-            shutil.copy2(src, dest)
-        clip["path"] = str(dest if dest.exists() else src)
+        _place_one(out_dir, clip)
         clip["mac_path"] = to_mac_path(clip["path"])
     if music:
-        src = Path(music["path"])
-        dest = out_dir / src.name
-        if src.exists() and src.resolve() != dest.resolve():
-            shutil.copy2(src, dest)
-        music["path"] = str(dest if dest.exists() else src)
+        _place_one(out_dir, music)
 
 
 def _write_summary(path: Path, scan: dict, blueprint: dict, story: dict, music: dict | None, xml_path: Path) -> str:
     text = (
         f"# Smart-Clip 자동편집 요약\n\n"
         f"- 폴더 종류: {scan.get('kind')}\n"
-        f"- 영상: {scan.get('video_count')}개\n"
-        f"- 사진: {scan.get('photo_count')}개\n"
+        f"- 영상: {scan.get('video_count')}개 (촬영영상 폴더 {scan.get('footage_count', 0)}개 포함)\n"
+        f"- 사진: {scan.get('photo_count')}개 (촬영사진 폴더 {scan.get('shoot_photo_count', 0)}개 포함)\n"
         f"- 분위기: {blueprint.get('mood') or '-'}\n"
         f"- 오프닝: {story.get('opening') or '-'}\n"
         f"- 배경음악: {(music or {}).get('title') or '-'}\n"

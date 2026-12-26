@@ -52,7 +52,7 @@ def write_stage2_fcpxml(
     offset = 0.0
     for idx, clip in enumerate(clips, start=1):
         asset_id = f"a{idx}"
-        src = Path(clip["path"]).name
+        src = clip.get("src") or Path(clip["path"]).name
         duration = max(float(frame), float(clip.get("duration") or 0.1))
         resources.append(
             f'<asset id="{asset_id}" name="{escape(clip.get("name") or src)}" src="{escape(src)}" '
@@ -76,7 +76,7 @@ def write_stage2_fcpxml(
                 f'start="0s" ref="r1"/>'
             )
     if music:
-        music_name = Path(music["path"]).name
+        music_name = music.get("src") or Path(music["path"]).name
         resources.append(
             f'<asset id="bgm1" name="{escape(music.get("title") or music_name)}" src="{escape(music_name)}" '
             f'start="0s" duration="{seconds_to_fraction(offset, fps_label)}" hasVideo="0" hasAudio="1"/>'
