@@ -147,6 +147,7 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
         else:
             photos.append(str(item))
     # 추출 영상 폴더 안에 촬영영상·촬영사진 폴더가 있으면 하위 폴더까지 모아 편집에 넣습니다.
+    extract_videos = list(videos)
     footage = footage_videos(folder)
     shoot_videos = shoot_photo_videos(folder)
     known = set(videos)
@@ -192,6 +193,7 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
         "shoot_photo_count": len(shoot),
         "shoot_video_count": len(shoot_videos),
         "videos": videos,
+        "extract_videos": extract_videos,
         "photos": photos,
         "has_photos": bool(photos),
         "style_card": style_card,

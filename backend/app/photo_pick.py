@@ -47,22 +47,19 @@ class PhotoInfo:
     readable: bool = True
 
 
-def photo_budget(length_option: object, photo_count: int) -> int:
-    """편집 길이(초)의 약 30%를 4초짜리 사진으로 채울 만큼만 고릅니다."""
+def photo_budget(
+    target_seconds: float | None,
+    photo_count: int,
+    photo_seconds: float = PHOTO_SECONDS,
+    share: float = PHOTO_SHARE,
+) -> int:
+    """편집 길이(초)의 약 30%(share)를 사진(한 장 photo_seconds초)으로 채울 만큼만 고릅니다."""
     if photo_count <= 0:
         return 0
-    raw = str(length_option or "").strip()
-    seconds = LENGTH_SECONDS.get(raw)
-    if seconds is None:
-        try:
-            seconds = float(raw)
-        except ValueError:
-            seconds = None
-    if seconds is None:
-        # 「음악 길이에 맞춤」처럼 길이가 정해지지 않았으면 상한만 씁니다.
+    if not target_seconds or target_seconds <= 0:
         budget = settings.max_stage2_photos
     else:
-        budget = int(seconds * PHOTO_SHARE / PHOTO_SECONDS + 0.5)
+        budget = int(float(target_seconds) * share / max(0.5, photo_seconds) + 0.5)
     budget = max(MIN_PHOTOS, min(settings.max_stage2_photos, budget))
     return min(budget, photo_count)
 
