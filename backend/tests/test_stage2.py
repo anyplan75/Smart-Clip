@@ -3,7 +3,9 @@ from pathlib import Path
 
 from app.fcpxml_stage2 import seconds_to_fraction, snap_to_beat, write_stage2_fcpxml
 from app.keys import stage2_key_errors
-from app.nas_library import is_stage1_clip, scan_folder
+import unicodedata
+
+from app.nas_library import find_footage_folders, is_stage1_clip, scan_folder
 
 
 def test_exclude_stage1_clips(tmp_path: Path):
@@ -16,6 +18,47 @@ def test_exclude_stage1_clips(tmp_path: Path):
     assert scan["skipped_clips"] == 1
     assert scan["kind"] == "mixed"
     assert is_stage1_clip(tmp_path / "01_[점수95]_제목_03m12s-03m58s.mp4")
+    assert scan["footage_count"] == 0
+
+
+def test_include_footage_folder_videos(tmp_path: Path):
+    (tmp_path / "001_01_[점수95]_추출.mp4").write_bytes(b"clip")
+    footage = tmp_path / "촬영영상"
+    footage.mkdir()
+    (footage / "C0054.MP4").write_bytes(b"cam")
+    (footage / "메모.txt").write_text("영상 아님", encoding="utf-8")
+    nested = footage / "추가"
+    nested.mkdir()
+    (nested / "C0055.mov").write_bytes(b"cam2")
+    scan = scan_folder(tmp_path)
+    names = [Path(path).name for path in scan["videos"]]
+    assert scan["footage_count"] == 2
+    assert scan["video_count"] == 3
+    assert "001_01_[점수95]_추출.mp4" in names
+    assert "C0054.MP4" in names
+    assert "C0055.mov" in names
+    assert find_footage_folders(tmp_path) == [footage]
+
+
+def test_footage_folder_name_matches_mac_korean(tmp_path: Path):
+    decomposed = unicodedata.normalize("NFD", "촬영영상")
+    footage = tmp_path / decomposed
+    footage.mkdir()
+    (footage / "GX010754.MP4").write_bytes(b"cam")
+    scan = scan_folder(tmp_path)
+    assert scan["footage_count"] == 1
+    assert scan["video_count"] == 1
+    assert Path(scan["videos"][0]).name == "GX010754.MP4"
+
+
+def test_missing_footage_folder_keeps_extracted_videos(tmp_path: Path):
+    (tmp_path / "추출.mp4").write_bytes(b"clip")
+    (tmp_path / "다른폴더").mkdir()
+    (tmp_path / "다른폴더" / "숨김.mp4").write_bytes(b"no")
+    scan = scan_folder(tmp_path)
+    assert scan["footage_count"] == 0
+    assert scan["video_count"] == 1
+    assert Path(scan["videos"][0]).name == "추출.mp4"
 
 
 def test_fraction_time_for_2997():

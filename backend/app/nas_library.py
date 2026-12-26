@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 from .config import settings
@@ -16,6 +17,48 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".raw", ".dng", ".cr2", ".nef", ".arw"}
 CLIP_NAME = re.compile(r"^\d{2}_\[점수\d+\]_")
 SKIP_DIRS = {"_generated_clips", "_generated_bgm", ".git"}
+FOOTAGE_DIR = "촬영영상"
+
+
+def _nfc(name: str) -> str:
+    return unicodedata.normalize("NFC", name)
+
+
+def find_footage_folders(folder: Path) -> list[Path]:
+    """프로젝트 폴더 안에서 이름이 촬영영상인 폴더를 찾습니다. 맥 한글 이름도 같은 이름으로 봅니다."""
+    found: list[Path] = []
+    if not folder.exists() or not folder.is_dir():
+        return found
+    for item in folder.rglob("*"):
+        if not item.is_dir() or item.name.startswith("."):
+            continue
+        try:
+            parts = item.relative_to(folder).parts
+        except ValueError:
+            continue
+        if any(part.startswith(".") or part in SKIP_DIRS for part in parts):
+            continue
+        if _nfc(item.name) == FOOTAGE_DIR:
+            found.append(item)
+    return sorted(found, key=lambda path: str(path))
+
+
+def footage_videos(folder: Path) -> list[str]:
+    """촬영영상 폴더 안의 영상만 모읍니다. 폴더가 없으면 빈 목록입니다."""
+    videos: list[str] = []
+    seen: set[str] = set()
+    for footage in find_footage_folders(folder):
+        for item in sorted(footage.rglob("*")):
+            if not item.is_file() or item.name.startswith("."):
+                continue
+            if media_kind(item) != "video":
+                continue
+            key = str(item.resolve())
+            if key in seen:
+                continue
+            seen.add(key)
+            videos.append(str(item))
+    return videos
 
 
 def _safe_under(root: Path, target: Path) -> Path:
@@ -60,6 +103,13 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
             videos.append(str(item))
         else:
             photos.append(str(item))
+    # 추출 영상 폴더 안에 촬영영상 폴더가 있으면 그 영상도 편집에 넣습니다.
+    footage = footage_videos(folder)
+    known = set(videos)
+    for path in footage:
+        if path not in known:
+            videos.append(path)
+            known.add(path)
     if videos and photos:
         mix = "mixed"
     elif photos:
@@ -88,6 +138,7 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
         "video_count": len(videos),
         "photo_count": len(photos),
         "skipped_clips": skipped_clips,
+        "footage_count": len(footage),
         "videos": videos,
         "photos": photos,
         "has_photos": bool(photos),
