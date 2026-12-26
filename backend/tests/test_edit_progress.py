@@ -251,3 +251,64 @@ def test_generated_music_never_overwrites_existing_file(tmp_path):
     second = free_path(first)
     assert second.name == "[Smart-Clip]_lyria_ddfcd33f_1_2.mp3"
     assert first.read_bytes() == b"old"
+
+
+def _review_clips():
+    return [{"path": f"/p/c{i}.mp4", "name": f"c{i}.mp4", "src": f"c{i}.mp4", "duration": 2.0} for i in range(5)]
+
+
+def test_review_cut_off_keeps_our_validated_timeline(monkeypatch, tmp_path):
+    from app import stage2_worker
+    from app.fcpxml_stage2 import timeline_shape, validate_fcpxml
+
+    calls = []
+    monkeypatch.setattr(stage2_worker, "ask_anthropic", lambda *a: calls.append(1) or "<fcpxml version=\"1.11\"><resources>")
+    xml = tmp_path / "[Smart-Clip]_timeline_abcd1234.fcpxml"
+    warning = stage2_worker._write_fcpxml_with_retry(xml, _review_clips(), "시험", "30", 1920, 1080, None, [])
+    assert warning and "잘림" in warning and len(calls) == 1
+    validate_fcpxml(xml)
+    assert timeline_shape(xml)["clips"] == 5
+
+
+def test_review_used_only_when_it_passes_and_keeps_every_scene(monkeypatch, tmp_path):
+    from app import stage2_worker
+
+    xml = tmp_path / "t.fcpxml"
+    stage2_worker.write_stage2_fcpxml(xml, _review_clips(), "시험", "30")
+    good = xml.read_text(encoding="utf-8").replace('name="시험"', 'name="검토됨"')
+    monkeypatch.setattr(stage2_worker, "ask_anthropic", lambda *a: good)
+    assert stage2_worker._write_fcpxml_with_retry(xml, _review_clips(), "시험", "30", 1920, 1080, None, []) is None
+    assert "검토됨" in xml.read_text(encoding="utf-8")
+
+    fewer = tmp_path / "few.fcpxml"
+    stage2_worker.write_stage2_fcpxml(fewer, _review_clips()[:2], "시험", "30")
+    dropped = fewer.read_text(encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(stage2_worker, "ask_anthropic", lambda *a: calls.append(1) or dropped)
+    warning = stage2_worker._write_fcpxml_with_retry(xml, _review_clips(), "시험", "30", 1920, 1080, None, [])
+    assert warning and "원래 5개" in warning and len(calls) == 3
+    from app.fcpxml_stage2 import timeline_shape
+
+    assert timeline_shape(xml)["clips"] == 5
+
+
+def test_our_timeline_failing_self_check_is_a_real_failure(monkeypatch, tmp_path):
+    from app import stage2_worker
+
+    def broken(*a, **k):
+        raise RuntimeError("FCPXML 기본 구조가 빠졌습니다.")
+
+    monkeypatch.setattr(stage2_worker, "write_stage2_fcpxml", broken)
+    monkeypatch.setattr(stage2_worker, "ask_anthropic", lambda *a: pytest.fail("검토를 부르면 안 됨"))
+    with pytest.raises(RuntimeError, match="자체 검증을 통과하지 못했습니다"):
+        stage2_worker._write_fcpxml_with_retry(tmp_path / "t.fcpxml", _review_clips(), "시험", "30", 1920, 1080, None, [])
+
+
+def test_pick_records_use_job_names_without_overwriting(tmp_path):
+    from app import stage2_worker
+
+    old = tmp_path / "[Smart-Clip]_photo_pick_abcd1234.json"
+    old.write_text("old", encoding="utf-8")
+    names = stage2_worker._write_pick_records(tmp_path, {"scene_pick": {}, "photo_pick": {}}, "abcd1234")
+    assert names == ["[Smart-Clip]_scene_pick_abcd1234.json", "[Smart-Clip]_photo_pick_abcd1234_2.json"]
+    assert old.read_text(encoding="utf-8") == "old"

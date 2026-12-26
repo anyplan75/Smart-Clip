@@ -140,3 +140,14 @@ def validate_fcpxml(path: Path) -> None:
         ET.parse(path)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"FCPXML을 읽지 못했습니다: {exc}") from exc
+
+
+def timeline_shape(path: Path) -> dict:
+    """타임라인 길이와 장면 수를 읽습니다. 검토안이 장면을 빼먹거나 길이를 바꿨는지 비교할 때 씁니다."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(path).getroot()
+    seq = root.find(".//sequence")
+    spine = root.find(".//spine")
+    clips = [el for el in (spine if spine is not None else []) if el.tag in ("asset-clip", "clip", "video") and el.get("lane") is None]
+    return {"duration": seq.get("duration") if seq is not None else None, "clips": len(clips)}

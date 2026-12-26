@@ -524,9 +524,11 @@ def _edit_view(snap: dict | None) -> dict | None:
     out = snap.get("output_dir")
     if snap.get("status") == "done" and out:
         folder = Path(out)
+        # 작업별 이름(예: [Smart-Clip]_timeline_<작업ID 8자리>.fcpxml)을 쓰고, 예전 작업은 옛 이름을 씁니다.
+        made = (snap.get("scan") or {}).get("result_files") or {}
         files = [
-            ("Final Cut Pro 타임라인", folder / "timeline.fcpxml"),
-            ("요약", folder / "summary.md"),
+            ("Final Cut Pro 타임라인", Path(made.get("timeline") or folder / "timeline.fcpxml")),
+            ("요약", Path(made.get("summary") or folder / "summary.md")),
             ("사진 영상·고른 이유 기록", folder / "_generated_clips"),
             ("배경음악", folder / "_generated_bgm"),
         ]

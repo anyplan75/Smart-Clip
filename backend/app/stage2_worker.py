@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -97,6 +98,8 @@ def _run_job(job_id: str) -> None:
         steps.finish("scan", f"영상 {scan['video_count']}개, 사진 {scan['photo_count']}장을 찾았습니다.")
         # 자동편집 결과는 고른 프로젝트 폴더 안에만 둡니다.
         out_dir = folder
+        # 작업마다 파일 이름을 달리해 예전 작업의 결과를 덮어쓰지 않습니다.
+        tag8 = job_id[:8]
         clips_dir = out_dir / "_generated_clips"
         bgm_dir = out_dir / "_generated_bgm"
         clips_dir.mkdir(parents=True, exist_ok=True)
@@ -161,7 +164,7 @@ def _run_job(job_id: str) -> None:
             if direction:
                 prompt = f"{prompt}\n편집 방향:\n{direction}"
             # 작업마다 다른 이름이라 예전 작업의 곡을 덮어쓰지 않습니다.
-            tag = f"[Smart-Clip]_lyria_{job_id[:8]}"
+            tag = f"[Smart-Clip]_lyria_{tag8}"
             made: list[Path] = []
             failures: list[str] = []
             for i in range(3):
@@ -219,7 +222,7 @@ def _run_job(job_id: str) -> None:
             analysis = analyze_beats(Path(music["path"]))
             beats = analysis.get("beats") or []
             music_seconds = analysis.get("duration")
-            norm = free_path(bgm_dir / f"[Smart-Clip]_bgm_{job_id[:8]}_normalized.wav")
+            norm = free_path(bgm_dir / f"[Smart-Clip]_bgm_{tag8}_normalized.wav")
             _loudnorm(Path(music["path"]), norm)
             if norm.exists():
                 music["path"] = str(norm)
@@ -231,8 +234,11 @@ def _run_job(job_id: str) -> None:
         fps = str(options.get("fps") or "30")
         db.add_progress(job_id, None, "scenes", 45, "편집 길이에 맞게 좋은 장면과 사진을 고르는 중입니다.")
         raise_if_cancelled()
-        plan = build_edit_plan(scan, options, style_card, music_seconds, beats, folder, clips_dir, fps, tracker=steps)
-        _write_pick_records(clips_dir, plan)
+        plan = build_edit_plan(
+            scan, options, style_card, music_seconds, beats, folder, clips_dir, fps, tracker=steps,
+            clip_prefix=f"[Smart-Clip]_photo_{tag8}",
+        )
+        pick_files = _write_pick_records(clips_dir, plan, tag8)
         scan["photo_pick"] = {k: v for k, v in plan["photo_pick"].items() if k != "selected"}
         scan["photo_pick"]["selected_count"] = sum(1 for i in plan["items"] if i["kind"] == "photo")
         scan["scene_pick"] = {k: v for k, v in plan["scene_pick"].items() if k != "timeline"}
@@ -252,16 +258,20 @@ def _run_job(job_id: str) -> None:
         steps.start("timeline", "Final Cut Pro 타임라인을 만드는 중")
         db.add_progress(job_id, None, "fcpxml", 85, "Final Cut Pro 타임라인을 만드는 중입니다.")
         width, height = _frame_size(options)
-        xml_path = out_dir / "timeline.fcpxml"
+        xml_path = free_path(out_dir / f"[Smart-Clip]_timeline_{tag8}.fcpxml")
         total_sec = sum(float(c["duration"]) for c in timeline)
         titles = [t for t in (story.get("captions") or []) if float(t.get("start") or 0) < total_sec]
         if story.get("opening"):
             titles = [{"text": story["opening"], "start": 0, "duration": 2}] + titles
         _place_media_beside_xml(out_dir, timeline, music)
         steps.finish("timeline", f"장면 {len(timeline)}개, 총 {total_sec:.3f}초 타임라인을 만들었습니다.")
-        _write_fcpxml_with_retry(xml_path, timeline, folder.name, fps, width, height, music, titles, steps)
+        review_warning = _write_fcpxml_with_retry(xml_path, timeline, folder.name, fps, width, height, music, titles, steps)
+        if review_warning:
+            db.add_error(review_warning, job_id)
         steps.start("save", "요약과 결과 기록을 저장하는 중")
-        summary = _write_summary(out_dir / "summary.md", scan, blueprint, story, music, xml_path)
+        summary_path = free_path(out_dir / f"[Smart-Clip]_summary_{tag8}.md")
+        summary = _write_summary(summary_path, scan, blueprint, story, music, xml_path, pick_files, review_warning)
+        scan["result_files"] = {"timeline": str(xml_path), "summary": str(summary_path)}
         db.add_project(job_id, str(out_dir), summary)
         steps.finish("save", f"{out_dir.name} 폴더에 저장했습니다.")
         db.update_edit_job(job_id, status="done", output_dir=str(out_dir), message="자동편집을 마쳤습니다.", scan_json=json.dumps(scan, ensure_ascii=False))
@@ -312,45 +322,71 @@ def _write_fcpxml_with_retry(
     music: dict | None,
     titles: list[dict],
     steps: StepTracker | None = None,
-) -> None:
-    last_error = ""
-    xml_text = ""
+) -> str | None:
+    """우리 FCPXML을 만들고 Anthropic 검토안은 검증을 통과할 때만 씁니다.
+
+    검토안이 잘리거나 틀리면 자체 검증을 통과한 우리 파일을 그대로 두고 경고 문구를 돌려줍니다.
+    우리 파일이 자체 검증부터 실패하면 실패로 멈춥니다.
+    """
+    from .fcpxml_stage2 import timeline_shape, validate_fcpxml
+
     if steps:
         steps.start("verify", "Anthropic이 타임라인을 검토하고, Final Cut Pro 규칙으로 검증하는 중", total=3)
+    try:
+        write_stage2_fcpxml(path, clips, title, fps, width, height, music, titles=titles)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"만든 FCPXML이 자체 검증을 통과하지 못했습니다. {exc}") from exc
+    ours = path.read_text(encoding="utf-8")
+    shape = timeline_shape(path)
+    last_error = ""
     for attempt in range(1, 4):
         if steps:
-            steps.tick("verify", attempt - 1, 3, f"{attempt}번째 검토·검증 중")
-        write_stage2_fcpxml(path, clips, title, fps, width, height, music, titles=titles)
-        xml_text = path.read_text(encoding="utf-8")
+            steps.tick("verify", attempt - 1, 3, f"{attempt}번째 Anthropic 검토안 확인 중")
         try:
             repaired = ask_anthropic(
                 "Final Cut Pro FCPXML 1.11만 고치세요. 설명 없이 XML만 답하세요. 시간은 프레임 분수로 적으세요.",
-                f"시도 {attempt}. 아래 XML을 검증하고 고치세요.\n{xml_text}\n이전 오류: {last_error}",
+                f"시도 {attempt}. 아래 XML을 검증하고 고치세요.\n{ours}\n이전 오류: {last_error}",
             )
-            if "<fcpxml" in repaired:
-                start = repaired.find("<fcpxml")
-                end = repaired.rfind("</fcpxml>")
-                path.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + repaired[start : end + 9] + "\n", encoding="utf-8")
-            from .fcpxml_stage2 import validate_fcpxml
-
-            validate_fcpxml(path)
-            if steps:
-                steps.finish("verify", f"{attempt}번째에 검증을 통과했습니다.")
-            return
         except Exception as exc:  # noqa: BLE001
-            last_error = str(exc)
-    raise RuntimeError(f"FCPXML을 세 번 고쳐도 검증하지 못했습니다. {last_error}")
+            last_error = f"Anthropic에 물어보지 못함({exc})"
+            break
+        start = repaired.find("<fcpxml")
+        end = repaired.rfind("</fcpxml>")
+        if start < 0 or end < 0:
+            # 답이 잘리면 다시 물어도 같은 길이에서 잘리므로 더 묻지 않습니다.
+            last_error = "긴 타임라인이라 Anthropic 답이 중간에 잘림"
+            break
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "review.fcpxml"
+            candidate.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + repaired[start : end + 9] + "\n", encoding="utf-8")
+            try:
+                validate_fcpxml(candidate)
+                got = timeline_shape(candidate)
+                if got != shape:
+                    raise RuntimeError(f"장면 수나 길이가 원래와 다름(원래 {shape['clips']}개, 검토안 {got['clips']}개)")
+            except Exception as exc:  # noqa: BLE001
+                last_error = str(exc)
+                continue
+            path.write_text(candidate.read_text(encoding="utf-8"), encoding="utf-8")
+        if steps:
+            steps.finish("verify", f"{attempt}번째 Anthropic 검토안이 검증을 통과해 반영했습니다.")
+        return None
+    path.write_text(ours, encoding="utf-8")
+    warning = f"Anthropic 검토안을 쓰지 않았습니다({last_error}). 자체 검증을 통과한 원래 타임라인을 그대로 저장했습니다."
+    if steps:
+        steps.finish("verify", warning)
+    return warning
 
 
-def _write_pick_records(clips_dir: Path, plan: dict) -> None:
+def _write_pick_records(clips_dir: Path, plan: dict, tag8: str) -> list[str]:
     """고른 사진·장면과 빠진 이유를 _generated_clips 안 기록 파일로 남깁니다."""
     clips_dir.mkdir(parents=True, exist_ok=True)
-    (clips_dir / "[Smart-Clip]_photo_pick.json").write_text(
-        json.dumps(plan["photo_pick"], ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    (clips_dir / "[Smart-Clip]_scene_pick.json").write_text(
-        json.dumps(plan["scene_pick"], ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    names = []
+    for key in ("scene_pick", "photo_pick"):
+        dest = free_path(clips_dir / f"[Smart-Clip]_{key}_{tag8}.json")
+        dest.write_text(json.dumps(plan[key], ensure_ascii=False, indent=2), encoding="utf-8")
+        names.append(dest.name)
+    return names
 
 
 # 사진 영상은 계획 길이보다 조금 길게 만들어, 박자·프레임 맞춤으로 길이가 조금 늘어도 모자라지 않게 합니다.
@@ -446,7 +482,16 @@ def _place_media_beside_xml(out_dir: Path, clips: list[dict], music: dict | None
         _place_one(out_dir, music)
 
 
-def _write_summary(path: Path, scan: dict, blueprint: dict, story: dict, music: dict | None, xml_path: Path) -> str:
+def _write_summary(
+    path: Path,
+    scan: dict,
+    blueprint: dict,
+    story: dict,
+    music: dict | None,
+    xml_path: Path,
+    pick_files: list[str] | None = None,
+    review_warning: str | None = None,
+) -> str:
     text = (
         f"# Smart-Clip 자동편집 요약\n\n"
         f"- 폴더 종류: {scan.get('kind')}\n"
@@ -456,11 +501,12 @@ def _write_summary(path: Path, scan: dict, blueprint: dict, story: dict, music: 
         f"- 편집에 넣은 영상 장면: {(scan.get('scene_pick') or {}).get('video_scenes', 0)}개 "
         f"(장면 길이 약 {(scan.get('scene_pick') or {}).get('scene_sec', '-')}초, {(scan.get('scene_pick') or {}).get('scene_why', '-')})\n"
         f"- 편집에 넣은 사진: {(scan.get('photo_pick') or {}).get('selected_count', 0)}장\n"
-        f"- 고른 이유 기록: _generated_clips/[Smart-Clip]_scene_pick.json, _generated_clips/[Smart-Clip]_photo_pick.json\n"
+        f"- 고른 이유 기록: {', '.join('_generated_clips/' + n for n in (pick_files or [])) or '-'}\n"
         f"- 분위기: {blueprint.get('mood') or '-'}\n"
         f"- 오프닝: {story.get('opening') or '-'}\n"
         f"- 배경음악: {(music or {}).get('title') or '-'}\n"
         f"- 타임라인: {xml_path.name}\n"
+        + (f"- 검증 알림: {review_warning}\n" if review_warning else "")
     )
     path.write_text(text, encoding="utf-8")
     return text

@@ -206,6 +206,7 @@ def build_edit_plan(
     analyze=analyze_sources,
     select=select_photos,
     tracker=None,
+    clip_prefix: str = "photo",
 ) -> dict:
     """tracker(edit_steps.StepTracker)를 넘기면 사진 고르기·장면 고르기 진행 개수를 서버에 남깁니다."""
     target, target_why = target_seconds(options.get("length"), music_seconds)
@@ -259,7 +260,7 @@ def build_edit_plan(
             {
                 "kind": "photo",
                 "photo": photo,
-                "path": str(clips_dir / f"photo_{idx:03d}.mp4"),
+                "path": str(clips_dir / f"{clip_prefix}_{idx:03d}.mp4"),
                 "name": Path(photo).name,
                 "start": 0.0,
                 "want": photo_sec,
