@@ -60,6 +60,18 @@ LYRIA_MAX_SEC = 300
 LYRIA_ATTEMPTS = 3
 
 
+def free_path(path: Path) -> Path:
+    """같은 이름 파일이 이미 있으면 덮어쓰지 않도록 `_2`, `_3`…을 붙인 새 이름을 돌려줍니다."""
+    if not path.exists():
+        return path
+    n = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}_{n}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        n += 1
+
+
 def generate_lyria(prompt: str, seconds: int, dest: Path, attempts: int = LYRIA_ATTEMPTS) -> Path:
     ready = gemini_ready()
     if not ready["configured"]:
@@ -101,7 +113,7 @@ def generate_lyria(prompt: str, seconds: int, dest: Path, attempts: int = LYRIA_
             import base64
 
             # Lyria는 WAV를 요청해도 MP3로 돌려줄 때가 있어, 받은 형식에 맞는 확장자로 저장합니다.
-            dest = dest.with_suffix(AUDIO_SUFFIX.get(mime.split(";")[0].strip().lower(), dest.suffix))
+            dest = free_path(dest.with_suffix(AUDIO_SUFFIX.get(mime.split(";")[0].strip().lower(), dest.suffix)))
             dest.write_bytes(base64.b64decode(audio_b64))
             return dest
         last_reply = _reply_summary(data)

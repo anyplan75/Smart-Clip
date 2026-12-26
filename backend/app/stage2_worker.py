@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import db
 from .ai_clients import ask_anthropic, ask_openai
-from .audio_bgm import analyze_beats, audio_seconds, generate_lyria, join_to_length, list_nas_bgm
+from .audio_bgm import analyze_beats, audio_seconds, free_path, generate_lyria, join_to_length, list_nas_bgm
 from .config import settings
 from .fcpxml_stage2 import write_stage2_fcpxml
 from .keys import stage2_key_errors
@@ -160,12 +160,14 @@ def _run_job(job_id: str) -> None:
             prompt = story.get("music_prompt") or blueprint.get("mood") or "잔잔한 시네마틱 배경음악"
             if direction:
                 prompt = f"{prompt}\n편집 방향:\n{direction}"
+            # 작업마다 다른 이름이라 예전 작업의 곡을 덮어쓰지 않습니다.
+            tag = f"[Smart-Clip]_lyria_{job_id[:8]}"
             made: list[Path] = []
             failures: list[str] = []
             for i in range(3):
                 raise_if_cancelled()
                 try:
-                    dest = generate_lyria(prompt, int(target_sec), bgm_dir / f"lyria_{i+1}.wav")
+                    dest = generate_lyria(prompt, int(target_sec), free_path(bgm_dir / f"{tag}_{i+1}.wav"))
                 except RuntimeError as exc:
                     # 한 곡이 안 와도 실제로 만든 곡이 있으면 그 곡으로 이어 갑니다. 모두 실패하면 멈춥니다.
                     failures.append(str(exc))
@@ -185,7 +187,7 @@ def _run_job(job_id: str) -> None:
             if explicit_length and first_sec < target_sec - 0.5:
                 steps.tick("bgm", 3, 3, f"곡이 {first_sec:.0f}초라 편집 길이 {length_label(target_sec)}에 맞게 이어 붙이는 중")
                 ordered = [Path(path)] + [p for p in made if str(p) != path]
-                long_path = join_to_length(ordered, target_sec, bgm_dir / "lyria_long.wav")
+                long_path = join_to_length(ordered, target_sec, free_path(bgm_dir / f"{tag}_long.wav"))
                 title = f"생성곡 {len(ordered)}곡 이어 붙임({length_label(target_sec)})"
                 chosen_id = db.add_bgm_candidate(job_id, str(long_path), title)
                 path = str(long_path)
@@ -217,8 +219,8 @@ def _run_job(job_id: str) -> None:
             analysis = analyze_beats(Path(music["path"]))
             beats = analysis.get("beats") or []
             music_seconds = analysis.get("duration")
-            _loudnorm(Path(music["path"]), bgm_dir / "bgm_normalized.wav")
-            norm = bgm_dir / "bgm_normalized.wav"
+            norm = free_path(bgm_dir / f"[Smart-Clip]_bgm_{job_id[:8]}_normalized.wav")
+            _loudnorm(Path(music["path"]), norm)
             if norm.exists():
                 music["path"] = str(norm)
             bpm = analysis.get("bpm")

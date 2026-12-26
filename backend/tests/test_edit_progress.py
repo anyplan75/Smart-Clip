@@ -240,3 +240,14 @@ def test_length_particle_reads_naturally():
 
     assert _with_ro("10분") == "10분으로"
     assert _with_ro("1분 15초") == "1분 15초로"
+
+
+def test_generated_music_never_overwrites_existing_file(tmp_path):
+    from app.audio_bgm import free_path
+
+    first = tmp_path / "[Smart-Clip]_lyria_ddfcd33f_1.mp3"
+    assert free_path(first) == first
+    first.write_bytes(b"old")
+    second = free_path(first)
+    assert second.name == "[Smart-Clip]_lyria_ddfcd33f_1_2.mp3"
+    assert first.read_bytes() == b"old"
