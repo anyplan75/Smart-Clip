@@ -127,6 +127,13 @@ def _video_needs_save(video: dict, candidates: list[dict]) -> bool:
     return any(not str(c.get("saved_path") or "").strip() for c in mine)
 
 
+def _save_slots(slots: int, pending: bool, running: bool) -> int:
+    """대기 영상이 있으면 분석 자리를 하나 남깁니다."""
+    if pending and not running:
+        return max(0, slots - 1)
+    return max(0, slots)
+
+
 def _saving_count(job_id: str) -> int:
     videos = {v["id"] for v in db.list_videos(job_id)}
     with _save_lock:
@@ -161,14 +168,9 @@ def _analyze_job(job_id: str) -> None:
     slots = settings.worker_concurrency - len(running) - saving_n
     if _executor and slots > 0 and (pending or unsaved):
         # 대기 영상이 있으면 분석 자리를 하나 남기고, 이미 끝난 영상 저장도 같이 진행합니다.
-        if unsaved and pending and slots >= 1:
-            video = unsaved[0]
-            if _claim_save(video["id"]):
-                _executor.submit(_save_claimed_video, job_id, video["id"])
-                slots -= 1
-                unsaved = unsaved[1:]
-        elif unsaved and not pending:
-            for video in unsaved[:slots]:
+        save_slots = _save_slots(slots, bool(pending), bool(running))
+        if unsaved and save_slots > 0:
+            for video in unsaved[:save_slots]:
                 if _claim_save(video["id"]):
                     _executor.submit(_save_claimed_video, job_id, video["id"])
                     slots -= 1

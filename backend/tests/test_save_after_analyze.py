@@ -2,7 +2,14 @@
 from pathlib import Path
 
 from app.db import add_candidate, add_video, create_job, get_video, init_db, list_candidates, update_job, update_video
-from app.worker import _video_needs_save, save_analyzed_video
+from app.worker import _save_slots, _video_needs_save, save_analyzed_video
+
+
+def test_pending_analysis_keeps_one_worker_slot():
+    assert _save_slots(2, pending=True, running=False) == 1
+    assert _save_slots(1, pending=True, running=False) == 0
+    assert _save_slots(1, pending=True, running=True) == 1
+    assert _save_slots(2, pending=False, running=False) == 2
 
 
 def test_analyzed_video_needs_save_until_clip_path_exists(tmp_path, monkeypatch):
