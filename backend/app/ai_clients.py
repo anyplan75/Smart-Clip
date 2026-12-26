@@ -54,6 +54,10 @@ def ask_anthropic(system: str, user: str) -> str:
             messages=[{"role": "user", "content": user}],
         )
     except Exception as exc:  # noqa: BLE001
+        if getattr(exc, "status_code", None) == 404:
+            raise RuntimeError(
+                f"Anthropic 모델 {settings.anthropic_model}을 찾지 못했습니다. 은퇴한 모델일 수 있으니 ANTHROPIC_MODEL을 확인해 주세요."
+            ) from exc
         raise RuntimeError("Anthropic에 물어보지 못했습니다. 열쇠와 사용량을 확인해 주세요.") from exc
     parts = response.content or []
     return "".join(getattr(part, "text", "") or "" for part in parts)

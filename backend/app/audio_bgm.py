@@ -87,22 +87,37 @@ def generate_lyria(prompt: str, seconds: int, dest: Path) -> Path:
             "Lyria로 배경음악을 만들지 못했습니다. 모델 이름(lyria-4)과 제미나이 열쇠 권한을 확인해 주세요."
         )
     data = response.json()
-    audio_b64 = _extract_audio_b64(data)
+    audio_b64, mime = _extract_audio_b64(data)
     if not audio_b64:
         raise RuntimeError("Lyria가 음악 파일을 돌려주지 않았습니다. 가짜 성공으로 처리하지 않습니다.")
     import base64
 
+    # Lyria는 WAV를 요청해도 MP3로 돌려줄 때가 있어, 받은 형식에 맞는 확장자로 저장합니다.
+    dest = dest.with_suffix(AUDIO_SUFFIX.get(mime.split(";")[0].strip().lower(), dest.suffix))
     dest.write_bytes(base64.b64decode(audio_b64))
     return dest
 
 
-def _extract_audio_b64(data: dict) -> str:
+AUDIO_SUFFIX = {
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/aac": ".m4a",
+    "audio/mp4": ".m4a",
+    "audio/flac": ".flac",
+    "audio/ogg": ".ogg",
+}
+
+
+def _extract_audio_b64(data: dict) -> tuple[str, str]:
     for cand in data.get("candidates") or []:
         for part in ((cand.get("content") or {}).get("parts") or []):
             inline = part.get("inlineData") or part.get("inline_data") or {}
             if inline.get("data"):
-                return inline["data"]
-    return ""
+                return inline["data"], inline.get("mimeType") or inline.get("mime_type") or ""
+    return "", ""
 
 
 def write_placeholder_blocked() -> None:

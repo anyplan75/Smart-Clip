@@ -485,3 +485,51 @@ def test_stage2_missing_keys_are_korean(monkeypatch):
     errors = keys.stage2_key_errors({"has_photos": True, "bgm_mode": "generate", "photo_mode": "mix"})
     assert errors
     assert any("열쇠" in item for item in errors)
+
+
+def test_lyria_saves_with_returned_audio_format(monkeypatch, tmp_path: Path):
+    import base64
+
+    import httpx
+
+    from app import audio_bgm
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            part = {"inlineData": {"mimeType": "audio/mpeg", "data": base64.b64encode(b"ID3fake").decode()}}
+            return {"candidates": [{"content": {"parts": [part]}}]}
+
+    monkeypatch.setattr(audio_bgm, "gemini_ready", lambda: {"configured": True, "error": ""})
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: FakeResponse())
+    saved = audio_bgm.generate_lyria("잔잔한 곡", 10, tmp_path / "lyria_1.wav")
+    assert saved.name == "lyria_1.mp3"
+    assert saved.read_bytes() == b"ID3fake"
+    assert not (tmp_path / "lyria_1.wav").exists()
+
+
+def test_anthropic_retired_model_message_names_model(monkeypatch):
+    from app import ai_clients
+    from app.config import settings
+
+    class NotFound(Exception):
+        status_code = 404
+
+    class FakeMessages:
+        def create(self, **kwargs):
+            raise NotFound("model not found")
+
+    class FakeClient:
+        messages = FakeMessages()
+
+    monkeypatch.setattr(ai_clients, "anthropic_ready", lambda: {"configured": True, "error": ""})
+    monkeypatch.setattr(ai_clients, "anthropic_client", lambda: FakeClient())
+    monkeypatch.setattr(settings, "anthropic_model", "claude-old")
+    try:
+        ai_clients.ask_anthropic("s", "u")
+    except RuntimeError as exc:
+        assert "claude-old" in str(exc)
+        assert "ANTHROPIC_MODEL" in str(exc)
+    else:
+        raise AssertionError("오류가 나야 합니다")

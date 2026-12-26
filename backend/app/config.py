@@ -29,7 +29,7 @@ class Settings:
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "").strip()
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini"
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip() or "claude-sonnet-4-5"
+    anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6").strip() or "claude-sonnet-4-6"
     lyria_model: str = os.getenv("LYRIA_MODEL", "lyria-4").strip() or "lyria-4"
     veo_model: str = os.getenv("VEO_MODEL", "veo-3.0-generate-preview").strip() or "veo-3.0-generate-preview"
     nas_output_path: str = os.getenv("NAS_OUTPUT_PATH", "").strip()

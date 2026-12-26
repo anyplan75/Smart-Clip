@@ -139,8 +139,7 @@ def _run_job(job_id: str) -> None:
             if direction:
                 prompt = f"{prompt}\n편집 방향:\n{direction}"
             for i in range(3):
-                dest = bgm_dir / f"lyria_{i+1}.wav"
-                generate_lyria(prompt, int(target_sec), dest)
+                dest = generate_lyria(prompt, int(target_sec), bgm_dir / f"lyria_{i+1}.wav")
                 db.add_bgm_candidate(job_id, str(dest), f"생성곡 {i+1}")
             first = db.list_bgm(job_id)[0]
             db.select_bgm(job_id, first["id"])
@@ -231,7 +230,7 @@ def _loudnorm(src: Path, dest: Path) -> None:
         return
     try:
         subprocess.check_output(
-            ["ffmpeg", "-y", "-i", str(src), "-af", "loudnorm=I=-14:LRA=11:TP=-1.5", str(dest)],
+            ["ffmpeg", "-y", "-i", str(src), "-af", "loudnorm=I=-14:LRA=11:TP=-1.5", "-ar", "48000", str(dest)],
             stderr=subprocess.STDOUT,
         )
     except subprocess.CalledProcessError:
