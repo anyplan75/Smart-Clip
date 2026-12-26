@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import db
 from .ai_clients import ask_anthropic, ask_openai
-from .audio_bgm import analyze_beats, generate_lyria, list_nas_bgm
+from .audio_bgm import analyze_beats, audio_seconds, generate_lyria, join_to_length, list_nas_bgm
 from .config import settings
 from .fcpxml_stage2 import write_stage2_fcpxml
 from .keys import stage2_key_errors
@@ -20,7 +20,7 @@ from .nas import require_nas
 from .nas_library import resolve_source_folder, scan_folder, to_mac_path
 from .direction import edit_direction_text
 from .photo_motion import make_photo_clip
-from .edit_plan import build_edit_plan, fit_items, target_seconds
+from .edit_plan import build_edit_plan, fit_items, length_label, target_seconds
 from .edit_steps import StepTracker
 from .cancel import bind_job, raise_if_cancelled, reset_job
 from .reference_flow import get_or_analyze_style_card, load_folder_style_card
@@ -56,6 +56,15 @@ def _loop() -> None:
         except Exception:
             time.sleep(1)
         time.sleep(1)
+
+
+def _with_ro(word: str) -> str:
+    """받침이 있으면 '으로', 없거나 ㄹ 받침이면 '로'를 붙입니다."""
+    last = word[-1:] if word else ""
+    if "가" <= last <= "힣":
+        tail = (ord(last) - 0xAC00) % 28
+        return word + ("으로" if tail not in (0, 8) else "로")
+    return word + "로"
 
 
 def _fail(job_id: str, message: str) -> None:
@@ -151,15 +160,40 @@ def _run_job(job_id: str) -> None:
             prompt = story.get("music_prompt") or blueprint.get("mood") or "잔잔한 시네마틱 배경음악"
             if direction:
                 prompt = f"{prompt}\n편집 방향:\n{direction}"
+            made: list[Path] = []
+            failures: list[str] = []
             for i in range(3):
                 raise_if_cancelled()
-                dest = generate_lyria(prompt, int(target_sec), bgm_dir / f"lyria_{i+1}.wav")
+                try:
+                    dest = generate_lyria(prompt, int(target_sec), bgm_dir / f"lyria_{i+1}.wav")
+                except RuntimeError as exc:
+                    # 한 곡이 안 와도 실제로 만든 곡이 있으면 그 곡으로 이어 갑니다. 모두 실패하면 멈춥니다.
+                    failures.append(str(exc))
+                    db.add_error(f"생성곡 {i + 1}을 만들지 못해 건너뜀: {exc}", job_id)
+                    steps.tick("bgm", i + 1, 3, f"{i + 1}곡째는 Lyria가 음악을 주지 않아 건너뜀")
+                    continue
+                made.append(dest)
                 db.add_bgm_candidate(job_id, str(dest), f"생성곡 {i+1}")
-                steps.tick("bgm", i + 1, 3, f"{i + 1}곡째 만들었습니다.")
+                steps.tick("bgm", i + 1, 3, f"{i + 1}곡째 만들었습니다({audio_seconds(dest):.0f}초).")
+            if not made:
+                raise RuntimeError(failures[-1])
             first = db.list_bgm(job_id)[0]
-            db.select_bgm(job_id, first["id"])
-            music = {"path": first["path"], "title": first["title"]}
-            steps.finish("bgm", f"3곡을 만들고 「{first['title']}」을 골랐습니다.")
+            chosen_id, title, path = first["id"], first["title"], first["path"]
+            explicit_length = str(options.get("length") or "music").strip() != "music"
+            first_sec = audio_seconds(Path(path))
+            joined_note = ""
+            if explicit_length and first_sec < target_sec - 0.5:
+                steps.tick("bgm", 3, 3, f"곡이 {first_sec:.0f}초라 편집 길이 {length_label(target_sec)}에 맞게 이어 붙이는 중")
+                ordered = [Path(path)] + [p for p in made if str(p) != path]
+                long_path = join_to_length(ordered, target_sec, bgm_dir / "lyria_long.wav")
+                title = f"생성곡 {len(ordered)}곡 이어 붙임({length_label(target_sec)})"
+                chosen_id = db.add_bgm_candidate(job_id, str(long_path), title)
+                path = str(long_path)
+                joined_note = f" 한 곡이 약 {first_sec:.0f}초라 {len(ordered)}곡을 크로스페이드로 이어 {_with_ro(length_label(target_sec))} 맞췄습니다."
+            db.select_bgm(job_id, chosen_id)
+            music = {"path": path, "title": title}
+            skipped = f" {len(failures)}곡은 Lyria가 음악을 주지 않아 뺐습니다." if failures else ""
+            steps.finish("bgm", f"{len(made)}곡을 만들었습니다.{joined_note}{skipped}")
         else:
             steps.start("bgm", "NAS 배경음악 폴더에서 곡을 고르는 중")
             tracks = list_nas_bgm()

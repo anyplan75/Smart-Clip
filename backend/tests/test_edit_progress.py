@@ -177,3 +177,66 @@ def test_playlist_reference_uses_first_video_only(monkeypatch, tmp_path):
     path, source = reference_flow.resolve_reference_file("https://www.youtube.com/playlist?list=PLabc", "", tmp_path)
     assert seen == {"meta": "https://www.youtube.com/watch?v=first", "download": "https://www.youtube.com/watch?v=first"}
     assert source == "https://www.youtube.com/watch?v=first"
+
+
+def _tone(path, seconds, freq):
+    import subprocess
+
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={seconds}", "-ac", "2", "-ar", "48000", str(path)],
+        check=True,
+    )
+    return path
+
+
+def test_join_to_length_crossfades_real_songs_to_exact_length(tmp_path):
+    from app.audio_bgm import audio_seconds, join_to_length
+
+    a = _tone(tmp_path / "a.mp3", 20, 440)
+    b = _tone(tmp_path / "b.mp3", 15, 660)
+    out = join_to_length([a, b], 50.0, tmp_path / "long.wav")
+    assert abs(audio_seconds(out) - 50.0) < 0.05
+    assert a.exists() and b.exists()
+
+
+def test_lyria_retries_when_reply_has_no_audio(monkeypatch, tmp_path):
+    import base64
+
+    import httpx
+
+    from app import audio_bgm
+
+    replies = [
+        {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "곡 설명만"}]}}]},
+        {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "audio/mpeg", "data": base64.b64encode(b"ID3").decode()}}]}}]},
+    ]
+
+    class Reply:
+        status_code = 200
+
+        def __init__(self, data):
+            self.data = data
+
+        def json(self):
+            return self.data
+
+    calls = []
+    monkeypatch.setattr(audio_bgm, "gemini_ready", lambda: {"configured": True, "error": ""})
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: calls.append(k) or Reply(replies[len(calls) - 1]))
+    saved = audio_bgm.generate_lyria("잔잔한 곡", 600, tmp_path / "lyria_1.wav")
+    assert saved.read_bytes() == b"ID3" and len(calls) == 2
+    assert "300초" in calls[0]["json"]["contents"][0]["parts"][0]["text"]
+    assert "key" not in str(calls[0].get("url", ""))
+
+    calls.clear()
+    replies[:] = [replies[0]] * 3
+    with pytest.raises(RuntimeError) as err:
+        audio_bgm.generate_lyria("잔잔한 곡", 600, tmp_path / "lyria_2.wav")
+    assert "3번 모두" in str(err.value) and "곡 설명만" in str(err.value)
+
+
+def test_length_particle_reads_naturally():
+    from app.stage2_worker import _with_ro
+
+    assert _with_ro("10분") == "10분으로"
+    assert _with_ro("1분 15초") == "1분 15초로"
