@@ -67,6 +67,28 @@ def test_timecode_to_seconds():
     assert timecode_seconds("04:04:52:05", ntsc) == ((4 * 3600 + 4 * 60 + 52) * 30 + 5) * ntsc
     assert timecode_seconds("00:01:00;02", ntsc) == (60 * 30 + 2 - 2) * ntsc
     assert timecode_seconds("bad", ntsc) is None
+    assert timecode_seconds("00:00:01;00", Fraction(1001, 60000), 30) == 30 * ntsc
+    assert timecode_seconds("00:00:01;00", Fraction(1, 30)) == 1
+
+
+def test_sony_drop_frame_timecode_read_from_camera_record(tmp_path: Path):
+    from app.fcpxml_stage2 import sony_start_timecode
+
+    clip = tmp_path / "C0058.MP4"
+    record = (
+        b'<NonRealTimeMeta><LtcChangeTable tcFps="30" halfStep="false">\n'
+        b'<LtcChange frameCount="0" value="69453106" status="increment"/>\n'
+        b'<LtcChange frameCount="1079" value="40223206" status="end"/></LtcChangeTable></NonRealTimeMeta>'
+    )
+    clip.write_bytes(b"\0" * 2_000_000 + record)
+    tc, fps = sony_start_timecode(clip)
+    assert (tc, fps) == ("06:31:45;29", 30)
+    ntsc = Fraction(1001, 30000)
+    start = timecode_seconds(tc, ntsc, fps)
+    end = timecode_seconds("06:32:22;00", ntsc, 30)
+    assert (end - start) / ntsc == 1079
+    assert timecode_seconds("06:31:45:29", ntsc) - start == 704 * ntsc
+    assert sony_start_timecode(tmp_path / "없음.MP4") is None
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg 없음")

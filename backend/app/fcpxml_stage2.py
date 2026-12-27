@@ -79,18 +79,55 @@ def _rate(raw: str | None) -> Fraction | None:
     return rate if 1 <= rate <= 240 else None
 
 
-def timecode_seconds(tc: str, frame: Fraction) -> Fraction | None:
-    """카메라 타임코드(04:04:52:05)를 초로 바꿉니다. `;`가 있으면 드롭 프레임으로 셉니다."""
+def timecode_seconds(tc: str, frame: Fraction, tc_fps: int | None = None) -> Fraction | None:
+    """카메라 타임코드(04:04:52:05)를 초로 바꿉니다. `;`가 있으면 드롭 프레임으로 셉니다.
+
+    tc_fps는 타임코드가 세는 초당 프레임 수입니다(59.94p 소니 영상도 30으로 셈). 비우면 영상 프레임 수.
+    """
     parts = re.split(r"[:;.]", tc.strip())
     if len(parts) != 4 or not all(p.isdigit() for p in parts):
         return None
     h, m, s, f = (int(p) for p in parts)
-    nominal = round(1 / frame)
+    nominal = tc_fps or round(1 / frame)
+    ntsc = (1 / frame).denominator == 1001
+    tc_frame = Fraction(1001, nominal * 1000) if ntsc else Fraction(1, nominal)
     frames = (h * 3600 + m * 60 + s) * nominal + f
-    if ";" in tc and nominal in (30, 60):
+    if ";" in tc and ntsc and nominal in (30, 60):
         minutes = 60 * h + m
         frames -= (2 if nominal == 30 else 4) * (minutes - minutes // 10)
-    return frames * frame
+    return frames * tc_frame
+
+
+_SONY_LTC = re.compile(
+    rb'<LtcChangeTable[^>]*?tcFps="(\d+)"[^>]*>\s*<LtcChange[^>]*?frameCount="0"[^>]*?value="([0-9A-Fa-f]{8})"'
+)
+
+
+def sony_start_timecode(path: Path) -> tuple[str, int] | None:
+    """소니 카메라 MP4 안 기록(NonRealTimeMeta)에서 시작 타임코드를 읽습니다.
+
+    ffprobe는 소니 rtmd 트랙의 타임코드를 드롭 프레임이어도 `:`로 보여 줍니다. Final Cut Pro는 이 기록대로
+    드롭 프레임(`;`)으로 읽으므로, 이 값을 써야 장면 시작점이 원본 범위 안에 들어갑니다.
+    """
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(512 * 1024)
+            size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - 1024 * 1024))
+            tail = fh.read()
+    except OSError:
+        return None
+    match = _SONY_LTC.search(head) or _SONY_LTC.search(tail)
+    if not match:
+        return None
+    raw = bytes.fromhex(match.group(2).decode())
+
+    def bcd(x: int) -> int:
+        return (x >> 4) * 10 + (x & 0x0F)
+
+    drop = bool(raw[0] & 0x40)
+    ff, ss, mm, hh = bcd(raw[0] & 0x3F), bcd(raw[1] & 0x7F), bcd(raw[2] & 0x7F), bcd(raw[3] & 0x3F)
+    return f"{hh:02d}:{mm:02d}:{ss:02d}{';' if drop else ':'}{ff:02d}", int(match.group(1))
 
 
 def _read_probe(data: dict) -> dict:
@@ -158,6 +195,13 @@ def probe_media(path: str | Path) -> dict | None:
             info = _read_probe(json.loads(out))
         except (OSError, subprocess.SubprocessError, ValueError):
             info = None
+    if info and info.get("tc_start") is not None and info.get("frame"):
+        sony = sony_start_timecode(p)
+        if sony:
+            start = timecode_seconds(sony[0], info["frame"], sony[1])
+            if start is not None:
+                info["tc_start"] = start
+                info["timecode"] = sony[0]
     _probe_cache[key] = info
     return info
 
