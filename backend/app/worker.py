@@ -507,7 +507,10 @@ def _write_project_sidecars(job_id: str, out_dir: Path) -> None:
     if saved or (out_dir / "summary.md").exists():
         write_summary(out_dir / "summary.md", title, saved, errors)
     if settings_obj.get("fcpxml") and saved:
-        write_fcpxml(out_dir / "timeline.fcpxml", saved, title)
+        try:
+            write_fcpxml(out_dir / "timeline.fcpxml", saved, title)
+        except Exception as exc:  # noqa: BLE001
+            db.add_error(f"Final Cut Pro 타임라인(timeline.fcpxml)을 만들지 못했습니다. {exc}", job_id)
     if settings_obj.get("fcp7xml") and saved:
         write_fcp7_xml(out_dir / "timeline.xml", saved, title)
 

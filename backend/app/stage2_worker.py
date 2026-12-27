@@ -474,12 +474,13 @@ def _place_one(out_dir: Path, item: dict) -> None:
 
 
 def _place_media_beside_xml(out_dir: Path, clips: list[dict], music: dict | None) -> None:
-    # 폴더를 통째로 옮겨도 열리게, XML에는 프로젝트 폴더 기준 상대 경로를 적습니다.
+    # 폴더 밖 파일만 프로젝트 폴더로 복사하고, XML에는 Final Cut Pro가 여는 맥 경로(file://)를 적습니다.
     for clip in clips:
         _place_one(out_dir, clip)
         clip["mac_path"] = to_mac_path(clip["path"])
     if music:
         _place_one(out_dir, music)
+        music["mac_path"] = to_mac_path(music["path"])
 
 
 def _write_summary(

@@ -31,6 +31,8 @@ npm run dev
 
 로그인 뒤 자동 시작: `scripts/install-login-start.sh`. 이미 켜진 서버는 끄지 않습니다.
 
+Final Cut Pro 타임라인 검증용 DTD(새 맥·도커에서 한 번): `scripts/get-fcpxml-dtd.sh` → `data/fcpxml_dtd/`. 없으면 자동편집이 검증에서 실패합니다(시험도 실패).
+
 아이폰·아이패드 앱:
 
 ```bash

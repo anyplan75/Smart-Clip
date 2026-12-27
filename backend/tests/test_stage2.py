@@ -196,8 +196,9 @@ def test_place_media_keeps_project_files_and_never_overwrites(monkeypatch, tmp_p
     xml = project / "timeline.fcpxml"
     write_stage2_fcpxml(xml, clips, "시험", fps_label="30", music=music)
     text = xml.read_text(encoding="utf-8")
-    assert 'src="촬영영상/카메라1/C0054.MP4"' in text
-    assert 'src="곡_2.wav"' in text
+    assert f'<media-rep kind="original-media" src="{inner.as_uri()}"/>' in text
+    assert f'src="{(project / "곡_2.wav").as_uri()}"' in text
+    assert "<asset " in text and ' src="' not in text.split("<asset ")[1].split(">")[0]
 
 
 def _scene(kind: int, seed: int):
@@ -300,17 +301,25 @@ def test_snap_to_nearest_beat():
     assert snap_to_beat(1.2, [0.0, 1.0, 2.0]) == 1.0
 
 
-def test_fcpxml_writes_relative_names(tmp_path: Path):
+def test_fcpxml_points_to_mac_path_file_url(tmp_path: Path):
     xml = tmp_path / "timeline.fcpxml"
     write_stage2_fcpxml(
         xml,
-        [{"path": str(tmp_path / "clip.mp4"), "name": "clip.mp4", "duration": 2.0, "reason": "시험"}],
+        [
+            {
+                "path": str(tmp_path / "clip.mp4"),
+                "mac_path": "/Volumes/video/Smart Clip/교회/[점수95] clip.mp4",
+                "name": "clip.mp4",
+                "duration": 2.0,
+                "reason": "시험",
+            }
+        ],
         "시험",
         fps_label="30",
     )
     text = xml.read_text(encoding="utf-8")
     assert 'version="1.11"' in text
-    assert "clip.mp4" in text
+    assert 'src="file:///Volumes/video/Smart%20Clip/%EA%B5%90%ED%9A%8C/%5B%EC%A0%90%EC%88%9895%5D%20clip.mp4"' in text
     assert str(tmp_path) not in text
 
 
