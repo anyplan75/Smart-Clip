@@ -140,8 +140,9 @@ def test_latest_edit_job_api_shows_result_paths(fresh_db, tmp_path):
     data = client.get("/api/stage2/jobs/latest").json()["job"]
     assert data["id"] == job_id
     files = {f["label"]: f for f in data["result"]["files"]}
-    assert files["Final Cut Pro 타임라인"]["exists"] is True
-    assert files["Final Cut Pro 타임라인"]["path"].endswith("timeline.fcpxml")
+    timeline = files["Final Cut Pro 타임라인 (NAS 원본용)"]
+    assert timeline["exists"] is True and timeline["timeline"] is True
+    assert timeline["path"].endswith("timeline.fcpxml") and timeline["name"] == "timeline.fcpxml"
 
 
 def test_stop_edit_job_keeps_reason_and_ignores_finished(fresh_db):

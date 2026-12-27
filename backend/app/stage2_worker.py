@@ -15,10 +15,19 @@ from . import db
 from .ai_clients import ask_anthropic, ask_openai
 from .audio_bgm import analyze_beats, audio_seconds, free_path, generate_lyria, join_to_length, list_nas_bgm
 from .config import settings
-from .fcpxml_stage2 import write_stage2_fcpxml
+from .fcpxml_stage2 import read_fcpxml_spec, write_stage2_fcpxml
 from .keys import stage2_key_errors
 from .nas import require_nas
-from .nas_library import resolve_source_folder, scan_folder, to_mac_path
+from .nas_library import (
+    default_media_root,
+    from_mac_path,
+    media_root_label,
+    normalize_media_root,
+    remember_media_root,
+    resolve_source_folder,
+    scan_folder,
+    to_mac_path,
+)
 from .direction import edit_direction_text
 from .photo_motion import make_photo_clip
 from .edit_plan import build_edit_plan, fit_items, length_label, target_seconds
@@ -258,12 +267,14 @@ def _run_job(job_id: str) -> None:
         steps.start("timeline", "Final Cut Pro 타임라인을 만드는 중")
         db.add_progress(job_id, None, "fcpxml", 85, "Final Cut Pro 타임라인을 만드는 중입니다.")
         width, height = _frame_size(options)
-        xml_path = free_path(out_dir / f"[Smart-Clip]_timeline_{tag8}.fcpxml")
+        media_root = normalize_media_root(options.get("media_root"))
+        xml_path = free_path(out_dir / _timeline_name(tag8, media_root, first=True))
         total_sec = sum(float(c["duration"]) for c in timeline)
         titles = [t for t in (story.get("captions") or []) if float(t.get("start") or 0) < total_sec]
         if story.get("opening"):
             titles = [{"text": story["opening"], "start": 0, "duration": 2}] + titles
-        _place_media_beside_xml(out_dir, timeline, music)
+        _place_media_beside_xml(out_dir, timeline, music, media_root)
+        scan["fcpxml_spec"] = _timeline_spec(timeline, music, titles, folder.name, fps, width, height)
         steps.finish("timeline", f"장면 {len(timeline)}개, 총 {total_sec:.3f}초 타임라인을 만들었습니다.")
         review_warning = _write_fcpxml_with_retry(xml_path, timeline, folder.name, fps, width, height, music, titles, steps)
         if review_warning:
@@ -271,7 +282,11 @@ def _run_job(job_id: str) -> None:
         steps.start("save", "요약과 결과 기록을 저장하는 중")
         summary_path = free_path(out_dir / f"[Smart-Clip]_summary_{tag8}.md")
         summary = _write_summary(summary_path, scan, blueprint, story, music, xml_path, pick_files, review_warning)
-        scan["result_files"] = {"timeline": str(xml_path), "summary": str(summary_path)}
+        scan["result_files"] = {
+            "timeline": str(xml_path),
+            "summary": str(summary_path),
+            "timelines": [{"path": str(xml_path), "root": media_root, "label": media_root_label(media_root)}],
+        }
         db.add_project(job_id, str(out_dir), summary)
         steps.finish("save", f"{out_dir.name} 폴더에 저장했습니다.")
         db.update_edit_job(job_id, status="done", output_dir=str(out_dir), message="자동편집을 마쳤습니다.", scan_json=json.dumps(scan, ensure_ascii=False))
@@ -473,14 +488,83 @@ def _place_one(out_dir: Path, item: dict) -> None:
     item["src"] = dest.name
 
 
-def _place_media_beside_xml(out_dir: Path, clips: list[dict], music: dict | None) -> None:
+def _place_media_beside_xml(out_dir: Path, clips: list[dict], music: dict | None, media_root: str | None = None) -> None:
     # 폴더 밖 파일만 프로젝트 폴더로 복사하고, XML에는 Final Cut Pro가 여는 맥 경로(file://)를 적습니다.
     for clip in clips:
         _place_one(out_dir, clip)
-        clip["mac_path"] = to_mac_path(clip["path"])
+        clip["mac_path"] = to_mac_path(clip["path"], media_root)
     if music:
         _place_one(out_dir, music)
-        music["mac_path"] = to_mac_path(music["path"])
+        music["mac_path"] = to_mac_path(music["path"], media_root)
+
+
+def _timeline_name(tag8: str, media_root: str, first: bool = False) -> str:
+    # 기본 NAS용 첫 파일은 예전 이름 그대로, 다른 원본 위치용은 꼬리표(_ssd 등)를 붙입니다.
+    label = media_root_label(media_root)
+    if first and label == "nas":
+        return f"[Smart-Clip]_timeline_{tag8}.fcpxml"
+    return f"[Smart-Clip]_timeline_{tag8}_{label}.fcpxml"
+
+
+SPEC_CLIP_KEYS = ("path", "name", "start", "duration", "source_duration", "reason")
+
+
+def _timeline_spec(clips: list[dict], music: dict | None, titles: list[dict], title: str, fps: str, width: int, height: int) -> dict:
+    """FCPXML만 다시 만들 때 쓰는 편집 내용입니다. 경로는 서버가 읽는 NAS 경로로 둡니다."""
+    return {
+        "title": title,
+        "fps": fps,
+        "width": width,
+        "height": height,
+        "clips": [{k: c.get(k) for k in SPEC_CLIP_KEYS} for c in clips],
+        "music": {"path": music["path"], "title": music.get("title")} if music else None,
+        "titles": [{"text": t.get("text"), "start": t.get("start"), "duration": t.get("duration")} for t in titles],
+    }
+
+
+def rebuild_timeline(job_id: str, media_root_raw: str | None) -> dict:
+    """끝난 자동편집의 FCPXML만 다른 원본 위치용으로 다시 만듭니다. 분석·API 호출은 하지 않습니다.
+
+    원본 길이·형식은 서버가 읽는 NAS 원본으로 확인하고, 파일 주소의 앞부분만 고른 위치로 바꿉니다.
+    """
+    job = db.get_edit_job(job_id)
+    if not job:
+        raise RuntimeError("자동편집 작업을 찾지 못했습니다.")
+    if job["status"] != "done" or not job.get("output_dir"):
+        raise RuntimeError("끝난 자동편집만 FCPXML을 다시 만들 수 있습니다.")
+    media_root = normalize_media_root(media_root_raw)
+    out_dir = Path(job["output_dir"])
+    scan = json.loads(job.get("scan_json") or "{}")
+    made = scan.get("result_files") or {}
+    spec = scan.get("fcpxml_spec")
+    if not spec:
+        source = Path(made.get("timeline") or out_dir / "timeline.fcpxml")
+        if not source.exists():
+            raise RuntimeError("이 작업의 타임라인 파일을 찾지 못해 다시 만들 수 없습니다.")
+        spec = read_fcpxml_spec(source, from_mac_path)
+    clips = [dict(c) for c in spec["clips"]]
+    missing = [c["path"] for c in clips if not Path(c["path"]).exists()]
+    if missing:
+        raise RuntimeError(f"서버에서 원본 {len(missing)}개를 찾지 못했습니다(예: {Path(missing[0]).name}). NAS 연결을 확인해 주세요.")
+    for clip in clips:
+        clip["mac_path"] = to_mac_path(clip["path"], media_root)
+    music = dict(spec["music"]) if spec.get("music") else None
+    if music:
+        music["mac_path"] = to_mac_path(music["path"], media_root)
+    dest = free_path(out_dir / _timeline_name(job_id[:8], media_root))
+    write_stage2_fcpxml(
+        dest, clips, spec["title"], spec["fps"], int(spec["width"]), int(spec["height"]), music, titles=spec.get("titles") or []
+    )
+    entry = {"path": str(dest), "root": media_root, "label": media_root_label(media_root)}
+    timelines = made.get("timelines") or (
+        [{"path": made["timeline"], "root": default_media_root(), "label": "nas"}] if made.get("timeline") else []
+    )
+    made["timelines"] = timelines + [entry]
+    scan["result_files"] = made
+    scan["fcpxml_spec"] = spec
+    db.update_edit_job(job_id, scan_json=json.dumps(scan, ensure_ascii=False))
+    remember_media_root(media_root)
+    return entry
 
 
 def _write_summary(

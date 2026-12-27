@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import unicodedata
 from fractions import Fraction
 from pathlib import Path
 
@@ -59,6 +60,12 @@ def test_failed_check_leaves_no_file(monkeypatch, tmp_path: Path):
     with pytest.raises(RuntimeError):
         write_stage2_fcpxml(xml, [], "시험")
     assert not xml.exists()
+
+
+def test_media_url_writes_korean_as_nfc():
+    decomposed = unicodedata.normalize("NFD", "/Volumes/Extreme SSD/MOVIE/서귀포제일교회/성탄예배.mp4")
+    url = fcpxml_stage2.media_url({"mac_path": decomposed})
+    assert url == Path(unicodedata.normalize("NFC", decomposed)).as_uri()
 
 
 def test_timecode_to_seconds():

@@ -800,7 +800,7 @@ def edit_snapshot(job_id: str) -> dict[str, Any] | None:
     return job
 
 
-SNAPSHOT_HEAVY_SCAN_KEYS = {"videos", "photos", "extract_videos", "clips_meta"}
+SNAPSHOT_HEAVY_SCAN_KEYS = {"videos", "photos", "extract_videos", "clips_meta", "fcpxml_spec"}
 
 
 def latest_edit_job() -> dict[str, Any] | None:

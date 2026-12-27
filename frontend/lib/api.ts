@@ -56,10 +56,25 @@ export type EditJob = {
   result?: {
     folder: string;
     mac_folder: string;
-    files: { label: string; path: string; mac_path: string; exists: boolean }[];
+    files: {
+      label: string;
+      path: string;
+      mac_path: string;
+      name?: string;
+      exists: boolean;
+      timeline?: boolean;
+      media_root?: string;
+    }[];
   };
   created_at?: string;
   updated_at?: string;
+};
+
+/** Final Cut Pro가 원본을 여는 위치(NAS 기본, 외장 SSD 등). */
+export type MediaRoots = {
+  default: string;
+  last: string;
+  recent: string[];
 };
 
 export type EditStep = {

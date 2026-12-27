@@ -14,6 +14,7 @@ import {
   EditJob,
   FolderScan,
   isNativeApp,
+  MediaRoots,
   NasFolder,
   Preset,
   StyleCardSections,
@@ -77,6 +78,9 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
   const [job, setJob] = useState<EditJob | null>(null);
   const [live, setLive] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [roots, setRoots] = useState<MediaRoots | null>(null);
+  const [mediaMode, setMediaMode] = useState<"nas" | "other">("nas");
+  const [mediaOther, setMediaOther] = useState("");
 
   useEffect(() => {
     setDesktopDrop(canUseDesktopDrop());
@@ -96,6 +100,16 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
       .catch((err) => onError(err instanceof Error ? err.message : "NAS 폴더를 불러오지 못했습니다."));
     api<{ presets: Preset[] }>("/api/presets")
       .then((data) => setPresets(data.presets))
+      .catch(() => undefined);
+    // 마지막으로 쓴 Final Cut 원본 위치를 서버에서 받아 그대로 고릅니다.
+    api<MediaRoots>("/api/stage2/media-roots")
+      .then((data) => {
+        setRoots(data);
+        if (data.last && data.last !== data.default) {
+          setMediaMode("other");
+          setMediaOther(data.last);
+        }
+      })
       .catch(() => undefined);
     // 처음 한 번만 폴더 목록을 받습니다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -303,6 +317,11 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
       onError(lengthError);
       return;
     }
+    const mediaRoot = mediaMode === "other" ? mediaOther.trim() : "";
+    if (mediaMode === "other" && !mediaRoot.startsWith("/")) {
+      onError("Final Cut 원본 위치는 /Volumes/… 처럼 / 로 시작하는 맥 경로로 넣어 주세요.");
+      return;
+    }
     setBusy(true);
     try {
       const data = await api<{ job: EditJob }>("/api/stage2/jobs", {
@@ -337,6 +356,7 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
           edit_style: editStyle,
           style_card_id: styleCardId,
           style_card: styleCard || scan?.style_card || {},
+          media_root: mediaRoot,
         }),
       });
       setJob(data.job);
@@ -358,7 +378,7 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
 
   return (
     <div className="flex flex-col gap-4">
-      {job ? <Stage2Progress job={job} live={live} /> : null}
+      {job ? <Stage2Progress job={job} live={live} roots={roots} onJob={setJob} onRoots={setRoots} /> : null}
 
       <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
         <h2 className="mb-2 text-lg font-semibold">
@@ -636,6 +656,53 @@ export function Stage2Panel({ initialFolder, onError }: Props) {
             </select>
           </label>
         </div>
+      </section>
+
+      <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4 text-sm">
+        <h2 className="mb-1 text-lg font-semibold">Final Cut 원본 위치</h2>
+        <p className="mb-3 text-xs text-slate-400">
+          Final Cut Pro를 여는 맥에서 원본 영상이 있는 곳입니다. 프로젝트 폴더 아래 구조는 그대로 두고 앞부분만 바꿔 타임라인에 적습니다.
+        </p>
+        <label className="mb-2 flex items-start gap-2">
+          <input type="radio" name="media-root" checked={mediaMode === "nas"} onChange={() => setMediaMode("nas")} className="mt-1" />
+          <span>
+            NAS (기본)
+            <span className="block break-all text-[11px] text-slate-400">{roots?.default || "NAS 기본 폴더"}</span>
+          </span>
+        </label>
+        <label className="mb-2 flex items-start gap-2">
+          <input type="radio" name="media-root" checked={mediaMode === "other"} onChange={() => setMediaMode("other")} className="mt-1" />
+          <span>다른 위치 (외장 SSD 등)</span>
+        </label>
+        {mediaMode === "other" ? (
+          <div className="ml-6">
+            <input
+              value={mediaOther}
+              onChange={(e) => setMediaOther(e.target.value)}
+              placeholder="/Volumes/Extreme SSD/MOVIE"
+              className="w-full rounded-lg bg-[#0d1426] px-3 py-2"
+              aria-label="Final Cut 원본 위치 경로"
+            />
+            {roots?.recent?.length ? (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {roots.recent.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => setMediaOther(item)}
+                    className="rounded-md border border-[var(--line)] px-2 py-0.5 text-[11px]"
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <p className="mt-1 text-[11px] text-slate-400">
+              프로젝트 폴더를 담은 위 폴더를 넣습니다. 예: <code>/Volumes/Extreme SSD/MOVIE</code> 이면 원본은{" "}
+              <code>/Volumes/Extreme SSD/MOVIE/{(folder || "프로젝트").split("/").filter(Boolean).pop()}/…</code> 에서 엽니다.
+            </p>
+          </div>
+        ) : null}
       </section>
 
       <button

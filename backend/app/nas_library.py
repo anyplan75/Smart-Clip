@@ -238,10 +238,85 @@ def resolve_upload_path(raw: str) -> Path:
     return _safe_under(settings.upload_dir, Path(raw))
 
 
-def to_mac_path(path: str) -> str:
+def _nas_base() -> str:
     current = current_resolved_path()
-    nas = str(current).rstrip("/") if current else settings.nas_output_path.rstrip("/")
-    mount = settings.mac_nas_mount_path.rstrip("/")
-    if nas and mount and path.startswith(nas):
-        return mount + path[len(nas) :]
+    return str(current).rstrip("/") if current else settings.nas_output_path.rstrip("/")
+
+
+def _swap_root(path: str, old: str, new: str) -> str:
+    if old and new and (path == old or path.startswith(old + "/")):
+        return new + path[len(old) :]
     return path
+
+
+def to_mac_path(path: str, root: str | None = None) -> str:
+    """서버의 NAS 경로를 Final Cut Pro가 여는 맥 경로로 바꿉니다.
+
+    root를 주면(예: 외장 SSD `/Volumes/Extreme SSD/MOVIE`) Smart Clip 기본 폴더 자리만 그 경로로 바꾸고,
+    프로젝트 폴더 아래 구조는 그대로 둡니다.
+    """
+    return _swap_root(path, _nas_base(), (root or settings.mac_nas_mount_path).rstrip("/"))
+
+
+def from_mac_path(path: str, root: str | None = None) -> str:
+    """to_mac_path의 반대입니다. 맥 경로를 서버가 읽는 NAS 경로로 되돌립니다."""
+    return _swap_root(path, (root or default_media_root()).rstrip("/"), _nas_base())
+
+
+# ---------- Final Cut 원본 위치(편집할 때마다 고름) ----------
+
+MEDIA_ROOT_FILE = "[Smart-Clip]_media_root.json"
+
+
+def default_media_root() -> str:
+    """기본 원본 위치: MAC_NAS_MOUNT_PATH, 비었으면 서버가 쓰는 NAS 경로(/Volumes/video/Smart Clip)."""
+    return (settings.mac_nas_mount_path or _nas_base()).rstrip("/")
+
+
+def normalize_media_root(raw: str | None) -> str:
+    text = unicodedata.normalize("NFC", (raw or "").strip()).rstrip("/")
+    if not text:
+        return default_media_root()
+    if not text.startswith("/"):
+        raise RuntimeError("Final Cut 원본 위치는 /Volumes/… 처럼 / 로 시작하는 맥 경로로 넣어 주세요.")
+    if "\n" in text or "\0" in text:
+        raise RuntimeError("Final Cut 원본 위치에 쓸 수 없는 글자가 있습니다.")
+    return text
+
+
+def media_root_label(root: str) -> str:
+    """파일 이름 꼬리표: 기본 NAS면 nas, 이름에 SSD가 있으면 ssd, 아니면 볼륨 이름 영문·숫자."""
+    if root.rstrip("/") == default_media_root():
+        return "nas"
+    parts = [p for p in root.split("/") if p]
+    volume = parts[1] if len(parts) > 1 and parts[0] == "Volumes" else (parts[0] if parts else "")
+    if "ssd" in volume.lower():
+        return "ssd"
+    slug = re.sub(r"[^a-z0-9]+", "-", volume.lower()).strip("-")[:16]
+    return slug or "other"
+
+
+def _media_root_store() -> Path:
+    return settings.data_dir / MEDIA_ROOT_FILE
+
+
+def load_media_roots() -> dict:
+    data: dict = {}
+    try:
+        data = json.loads(_media_root_store().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    default = default_media_root()
+    recent = [r for r in data.get("recent") or [] if isinstance(r, str) and r]
+    last = data.get("last") if isinstance(data.get("last"), str) and data.get("last") else default
+    return {"default": default, "last": last, "recent": recent[:5]}
+
+
+def remember_media_root(root: str) -> None:
+    data = load_media_roots()
+    recent = [root] + [r for r in data["recent"] if r != root and r != data["default"]]
+    if root == data["default"]:
+        recent = recent[1:]
+    path = _media_root_store()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"last": root, "recent": recent[:5]}, ensure_ascii=False, indent=2), encoding="utf-8")

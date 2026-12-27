@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
@@ -213,9 +214,13 @@ def _probe_all(paths: list[str]) -> dict[str, dict | None]:
 
 
 def media_url(item: dict) -> str:
-    """Final Cut Pro가 여는 맥 경로(mac_path)를 file:// 주소로 바꿉니다."""
+    """Final Cut Pro가 여는 맥 경로(mac_path)를 file:// 주소로 바꿉니다.
+
+    한글은 NFC(완성형)로 적습니다. NAS(SMB)는 두 형태를 모두 찾지만, 외장 SSD 등은
+    NFC 이름만 정확히 맞을 수 있어서입니다.
+    """
     raw = item.get("mac_path") or item.get("path") or item.get("src") or ""
-    return Path(raw).absolute().as_uri()
+    return Path(unicodedata.normalize("NFC", str(raw))).absolute().as_uri()
 
 
 # ---------- FCPXML 만들기 ----------
@@ -507,6 +512,79 @@ def validate_fcpxml(path: Path) -> None:
             problems.append(f"파일 주소가 file://로 시작하지 않음(줄 {el.sourceline})")
     if problems:
         raise RuntimeError("Final Cut Pro가 가져오지 못할 구조입니다. " + " / ".join(problems[:3]))
+
+
+FPS_BY_FRAME = {Fraction(1, 30): "30", Fraction(1, 60): "60", Fraction(1001, 30000): "29.97", Fraction(1001, 24000): "23.976"}
+
+
+def read_fcpxml_spec(path: Path, to_server) -> dict:
+    """이미 만든 FCPXML에서 편집 내용(장면·시작점·길이·자막·음악)을 다시 읽습니다.
+
+    편집 내용을 저장하기 전 작업(예: 58a9ada9)도 FCPXML만 다시 만들 수 있게 합니다.
+    예전 방식(`asset src` 상대 경로, spine 위 자막·음악)과 지금 방식(`media-rep`, 연결 클립)을 모두 읽습니다.
+    to_server는 맥 경로를 서버가 읽는 경로로 바꾸는 함수입니다.
+    """
+    import xml.etree.ElementTree as ET
+    from urllib.parse import unquote, urlparse
+
+    root = ET.parse(path).getroot()
+
+    def t(value: str | None) -> Fraction:
+        return Fraction((value or "0s").rstrip("s") or "0")
+
+    def asset_path(asset) -> str:
+        rep = asset.find("media-rep")
+        src = rep.get("src") if rep is not None else asset.get("src") or ""
+        if src.startswith("file://"):
+            return to_server(unquote(urlparse(src).path))
+        return str(path.parent / unquote(src))
+
+    assets = {a.get("id"): a for a in root.iter("asset")}
+    formats = {f.get("id"): f for f in root.iter("format")}
+    seq = root.find(".//sequence")
+    fmt = formats.get(seq.get("format")) if seq is not None else None
+    spec: dict = {
+        "title": (root.find(".//project").get("name") if root.find(".//project") is not None else path.stem),
+        "fps": FPS_BY_FRAME.get(t(fmt.get("frameDuration")) if fmt is not None else Fraction(1, 30), "30"),
+        "width": int(fmt.get("width") or 1920) if fmt is not None else 1920,
+        "height": int(fmt.get("height") or 1080) if fmt is not None else 1080,
+        "clips": [],
+        "titles": [],
+        "music": None,
+    }
+
+    def take(el, at: Fraction) -> None:
+        if el.tag == "title":
+            spec["titles"].append({"text": el.get("name") or "", "start": float(at), "duration": float(t(el.get("duration")))})
+        elif el.tag == "asset-clip" and el.get("lane") == "-1" and spec["music"] is None:
+            asset = assets[el.get("ref")]
+            spec["music"] = {"path": asset_path(asset), "title": asset.get("name") or "배경음악"}
+
+    spine = root.find(".//sequence/spine")
+    for el in spine if spine is not None else []:
+        offset = t(el.get("offset"))
+        if el.get("lane") is not None or el.tag == "title":
+            take(el, offset)
+            continue
+        if el.tag != "asset-clip":
+            continue
+        asset = assets[el.get("ref")]
+        start = t(el.get("start"))
+        marker = el.find("marker")
+        spec["clips"].append(
+            {
+                "path": asset_path(asset),
+                "name": el.get("name") or asset.get("name") or "",
+                "start": float(start - t(asset.get("start"))),
+                "duration": float(t(el.get("duration"))),
+                "source_duration": float(t(asset.get("duration"))),
+                "reason": marker.get("value") if marker is not None else "",
+            }
+        )
+        for child in el:
+            if child.get("lane") is not None:
+                take(child, offset + t(child.get("offset")) - start)
+    return spec
 
 
 def timeline_shape(path: Path) -> dict:

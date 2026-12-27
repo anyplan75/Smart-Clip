@@ -175,7 +175,7 @@ def test_photo_clips_skip_broken_photo(monkeypatch, tmp_path: Path):
 def test_place_media_keeps_project_files_and_never_overwrites(monkeypatch, tmp_path: Path):
     from app import stage2_worker
 
-    monkeypatch.setattr(stage2_worker, "to_mac_path", lambda path: path)
+    monkeypatch.setattr(stage2_worker, "to_mac_path", lambda path, root=None: path)
     project = tmp_path / "프로젝트"
     (project / "촬영영상" / "카메라1").mkdir(parents=True)
     inner = project / "촬영영상" / "카메라1" / "C0054.MP4"

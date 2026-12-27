@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { EditJob, EditStep } from "@/lib/api";
+import { api } from "@/lib/api";
+import type { EditJob, EditStep, MediaRoots } from "@/lib/api";
 
 const STATUS_TEXT: Record<string, string> = {
   queued: "기다리는 중",
@@ -92,11 +93,17 @@ function StepRow({ step }: { step: EditStep }) {
 type Props = {
   job: EditJob;
   live: boolean;
+  roots?: MediaRoots | null;
+  onJob?: (job: EditJob) => void;
+  onRoots?: (roots: MediaRoots) => void;
 };
 
-export function Stage2Progress({ job, live }: Props) {
+export function Stage2Progress({ job, live, roots, onJob, onRoots }: Props) {
   const [now, setNow] = useState(() => Date.now());
   const [copied, setCopied] = useState("");
+  const [rebuildRoot, setRebuildRoot] = useState("");
+  const [rebuildBusy, setRebuildBusy] = useState(false);
+  const [rebuildNote, setRebuildNote] = useState<{ ok: boolean; text: string } | null>(null);
   const running = job.status === "working" || job.status === "queued";
 
   useEffect(() => {
@@ -114,6 +121,35 @@ export function Stage2Progress({ job, live }: Props) {
   const warnings = (job.errors || []).map((e) => e.message).filter((m) => m && m !== failMessage);
   const folderName = (job.source_folder || "").split("/").filter(Boolean).pop() || "-";
   const settings = job.settings || {};
+
+  const timelines = (job.result?.files || []).filter((f) => f.timeline);
+  const otherFiles = (job.result?.files || []).filter((f) => !f.timeline);
+  const rootChoices = Array.from(new Set([roots?.default, roots?.last, ...(roots?.recent || [])].filter(Boolean) as string[]));
+
+  async function rebuild() {
+    const root = (rebuildRoot || roots?.last || roots?.default || "").trim();
+    if (!root.startsWith("/")) {
+      setRebuildNote({ ok: false, text: "원본 위치는 /Volumes/… 처럼 / 로 시작하는 맥 경로로 넣어 주세요." });
+      return;
+    }
+    setRebuildBusy(true);
+    setRebuildNote(null);
+    try {
+      const data = await api<{ made: { name: string; root: string }; job: EditJob }>(`/api/stage2/jobs/${job.id}/fcpxml`, {
+        method: "POST",
+        body: JSON.stringify({ media_root: root }),
+      });
+      onJob?.(data.job);
+      setRebuildNote({ ok: true, text: `${data.made.name} 을(를) 만들었습니다. 원본 위치: ${data.made.root}` });
+      api<MediaRoots>("/api/stage2/media-roots")
+        .then((next) => onRoots?.(next))
+        .catch(() => undefined);
+    } catch (err) {
+      setRebuildNote({ ok: false, text: err instanceof Error ? err.message : "FCPXML을 다시 만들지 못했습니다." });
+    } finally {
+      setRebuildBusy(false);
+    }
+  }
 
   async function copy(text: string) {
     try {
@@ -188,7 +224,7 @@ export function Stage2Progress({ job, live }: Props) {
           <p className="font-semibold text-[var(--ok)]">결과 파일 위치</p>
           <p className="mt-1 break-all text-xs text-slate-300">폴더: {job.result.mac_folder || job.result.folder}</p>
           <ul className="mt-2 space-y-1.5">
-            {job.result.files.map((file) => (
+            {[...timelines, ...otherFiles].map((file) => (
               <li key={file.path} className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-xs font-medium">
@@ -207,7 +243,53 @@ export function Stage2Progress({ job, live }: Props) {
               </li>
             ))}
           </ul>
-          <p className="mt-2 text-[11px] text-slate-400">Final Cut Pro에서 파일 → 가져오기 → XML로 timeline.fcpxml을 열면 됩니다.</p>
+          <div className="mt-2 text-[11px] text-slate-300">
+            <p>Final Cut Pro에서 파일 → 가져오기 → XML로 원본 위치에 맞는 파일을 엽니다.</p>
+            <ul className="mt-1 list-disc pl-4">
+              {timelines.map((file) => (
+                <li key={file.path} className="break-all">
+                  <span className="font-medium">{file.name || file.path.split("/").pop()}</span>
+                  <span className="text-slate-400"> — 원본 위치 {file.media_root || roots?.default || "NAS"}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="mt-3 border-t border-[var(--line)] pt-3">
+            <p className="text-xs font-semibold">다른 원본 위치용 FCPXML 다시 만들기</p>
+            <p className="mt-0.5 text-[11px] text-slate-400">같은 편집을 그대로 두고 파일 주소의 앞부분만 바꿉니다. 다시 분석하지 않고 유료 서비스도 부르지 않습니다.</p>
+            <input
+              value={rebuildRoot}
+              onChange={(e) => setRebuildRoot(e.target.value)}
+              placeholder={roots?.last || "/Volumes/Extreme SSD/MOVIE"}
+              className="mt-2 w-full rounded-lg bg-[#0d1426] px-3 py-1.5 text-xs"
+              aria-label="다시 만들 원본 위치"
+            />
+            {rootChoices.length ? (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {rootChoices.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => setRebuildRoot(item)}
+                    className="rounded-md border border-[var(--line)] px-2 py-0.5 text-[11px]"
+                  >
+                    {item === roots?.default ? `NAS (${item})` : item}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <button
+              type="button"
+              disabled={rebuildBusy}
+              onClick={rebuild}
+              className="mt-2 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-black disabled:opacity-60"
+            >
+              {rebuildBusy ? "만드는 중..." : "이 위치용 FCPXML 만들기"}
+            </button>
+            {rebuildNote ? (
+              <p className={`mt-1.5 break-all text-[11px] ${rebuildNote.ok ? "text-[var(--ok)]" : "text-[var(--danger)]"}`}>{rebuildNote.text}</p>
+            ) : null}
+          </div>
         </div>
       ) : null}
 

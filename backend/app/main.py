@@ -20,7 +20,16 @@ from .hardware import detect_hardware
 from .keys import gemini_ready
 from .nas import nas_status, system_status
 from .edit_steps import overall_percent
-from .nas_library import list_nas_folders, resolve_source_folder, scan_folder, to_mac_path
+from .nas_library import (
+    list_nas_folders,
+    load_media_roots,
+    media_root_label,
+    normalize_media_root,
+    remember_media_root,
+    resolve_source_folder,
+    scan_folder,
+    to_mac_path,
+)
 from .cookie_settings import cookie_status, save_cookie_settings
 from .nas_path import (
     DEFAULT_ENTERED_PATH,
@@ -30,7 +39,7 @@ from .nas_path import (
     resolve_nas_path,
     save_entered_nas_path,
 )
-from .stage2_worker import start_stage2_worker
+from .stage2_worker import rebuild_timeline, start_stage2_worker
 from .urls import extract_youtube_urls
 from .reference_flow import get_or_analyze_style_card
 from .worker import cancel_job, retry_failed, save_selected, start_worker
@@ -202,6 +211,12 @@ class EditBody(BaseModel):
     style_card_id: str = ""
     style_card: dict[str, Any] = Field(default_factory=dict)
     style_card_overrides: dict[str, Any] = Field(default_factory=dict)
+    # Final Cut Pro가 원본을 여는 위치(예: /Volumes/Extreme SSD/MOVIE). 비우면 NAS 기본 위치.
+    media_root: str = ""
+
+
+class MediaRootBody(BaseModel):
+    media_root: str = ""
 
 
 class BlueprintBody(BaseModel):
@@ -506,6 +521,11 @@ def create_edit_job(body: EditBody) -> dict:
         )
     if scan.get("style_card") and not payload.get("style_card"):
         payload["style_card"] = scan["style_card"]
+    try:
+        payload["media_root"] = normalize_media_root(payload.get("media_root"))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    remember_media_root(payload["media_root"])
     job_id = db.create_edit_job(str(folder), payload, scan)
     return {"job_id": job_id, "job": _edit_view(db.edit_snapshot(job_id))}
 
@@ -526,21 +546,57 @@ def _edit_view(snap: dict | None) -> dict | None:
         folder = Path(out)
         # 작업별 이름(예: [Smart-Clip]_timeline_<작업ID 8자리>.fcpxml)을 쓰고, 예전 작업은 옛 이름을 씁니다.
         made = (snap.get("scan") or {}).get("result_files") or {}
+        timelines = made.get("timelines") or [
+            {"path": made.get("timeline") or str(folder / "timeline.fcpxml"), "root": "", "label": "nas"}
+        ]
         files = [
-            ("Final Cut Pro 타임라인", Path(made.get("timeline") or folder / "timeline.fcpxml")),
-            ("요약", Path(made.get("summary") or folder / "summary.md")),
-            ("사진 영상·고른 이유 기록", folder / "_generated_clips"),
-            ("배경음악", folder / "_generated_bgm"),
+            (_timeline_label(item), Path(item["path"]), item.get("root") or "", True) for item in timelines
+        ] + [
+            ("요약", Path(made.get("summary") or folder / "summary.md"), "", False),
+            ("사진 영상·고른 이유 기록", folder / "_generated_clips", "", False),
+            ("배경음악", folder / "_generated_bgm", "", False),
         ]
         snap["result"] = {
             "folder": str(folder),
             "mac_folder": to_mac_path(str(folder)),
             "files": [
-                {"label": label, "path": str(path), "mac_path": to_mac_path(str(path)), "exists": path.exists()}
-                for label, path in files
+                {
+                    "label": label,
+                    "path": str(path),
+                    "mac_path": to_mac_path(str(path)),
+                    "name": path.name,
+                    "exists": path.exists(),
+                    "timeline": is_timeline,
+                    "media_root": root,
+                }
+                for label, path, root, is_timeline in files
             ],
         }
     return snap
+
+
+def _timeline_label(item: dict) -> str:
+    root = item.get("root") or ""
+    label = item.get("label") or (media_root_label(root) if root else "nas")
+    if label == "nas":
+        return "Final Cut Pro 타임라인 (NAS 원본용)"
+    return f"Final Cut Pro 타임라인 ({root} 원본용)"
+
+
+@app.get("/api/stage2/media-roots")
+def media_roots() -> dict:
+    """Final Cut 원본 위치: 기본(NAS), 마지막으로 쓴 값, 최근 값."""
+    return load_media_roots()
+
+
+@app.post("/api/stage2/jobs/{job_id}/fcpxml")
+def rebuild_job_fcpxml(job_id: str, body: MediaRootBody) -> dict:
+    """같은 편집을 다른 원본 위치용 FCPXML로만 다시 만듭니다(재분석·API 호출 없음)."""
+    try:
+        made = rebuild_timeline(job_id, body.media_root)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"made": {**made, "name": Path(made["path"]).name}, "job": _edit_view(db.edit_snapshot(job_id))}
 
 
 @app.get("/api/stage2/jobs")
