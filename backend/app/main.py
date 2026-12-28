@@ -44,9 +44,9 @@ from .urls import extract_youtube_urls
 from .reference_flow import get_or_analyze_style_card
 from .worker import cancel_job, retry_failed, save_selected, start_worker
 from .api_keys import key_status, save_keys
-from .audio_bgm import list_nas_bgm
+from .audio_bgm import free_path, list_nas_bgm
 from .studio_presets import PRESETS
-from .studio_worker import cancel_studio_job, queue_export, start_studio_worker, studio_result_view, update_board
+from .studio_worker import cancel_studio_job, queue_export, queue_lyria, start_studio_worker, studio_result_view, update_board
 
 app = FastAPI(title="Smart-Clip", version="0.1.0")
 app.add_middleware(
@@ -536,9 +536,9 @@ def analyze_reference(body: ReferenceAnalyzeBody) -> dict[str, Any]:
 async def stage2_upload(file: UploadFile = File(...)) -> dict:
     ensure_data_dirs()
     safe = Path(file.filename or "upload.bin").name
-    dest = settings.upload_dir / safe
+    dest = free_path(settings.upload_dir / safe)
     dest.write_bytes(await file.read())
-    return {"path": str(dest), "name": safe}
+    return {"path": str(dest), "name": dest.name}
 
 
 @app.get("/api/stage2/blueprints")
@@ -805,6 +805,14 @@ def studio_cancel(job_id: str) -> dict:
 def studio_board(job_id: str, body: StudioBoardBody) -> dict:
     try:
         return {"job": studio_result_view(update_board(job_id, body.model_dump()))}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/jobs/{job_id}/lyria")
+def studio_lyria(job_id: str) -> dict:
+    try:
+        return {"job": studio_result_view(queue_lyria(job_id))}
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

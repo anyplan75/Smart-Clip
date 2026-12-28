@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 from . import db
-from .audio_bgm import free_path, list_nas_bgm
+from .audio_bgm import audio_seconds, free_path, generate_lyria, join_to_length, list_nas_bgm
+from .keys import gemini_ready
 from .cancel import bind_job, is_cancelled, mark_cancelled, raise_if_cancelled, reset_job
 from .config import settings
 from .extract import extract_range
@@ -32,6 +33,7 @@ _lock = threading.Lock()
 
 SELECTING = {"queued", "selecting"}
 EXPORTING = {"export_queued", "exporting"}
+LYRIA = {"lyria_queued", "lyria_generating"}
 
 
 def start_studio_worker() -> None:
@@ -53,6 +55,8 @@ def _loop() -> None:
                     _run_select(job["id"])
                 elif job["status"] == "export_queued":
                     _run_export(job["id"])
+                elif job["status"] == "lyria_queued":
+                    _run_lyria(job["id"])
         except Exception:
             time.sleep(1)
         time.sleep(1)
@@ -260,8 +264,12 @@ def _run_export(job_id: str) -> None:
         if not cards:
             raise RuntimeError("확정된 컷이 없습니다. 스토리보드에서 컷을 남겨 주세요.")
         title = (scan.get("report") or {}).get("title") or options.get("intent") or "스튜디오"
-        out_dir = unique_project_dir(root, default_folder_name(str(title)[:40]))
-        out_dir.mkdir(parents=True, exist_ok=True)
+        existing = job.get("output_dir")
+        if existing and Path(existing).exists():
+            out_dir = Path(existing)
+        else:
+            out_dir = unique_project_dir(root, default_folder_name(str(title)[:40]))
+            out_dir.mkdir(parents=True, exist_ok=True)
         clips_dir = out_dir / "_generated_clips"
         bgm_dir = out_dir / "_generated_bgm"
         clips_dir.mkdir(parents=True, exist_ok=True)
@@ -361,6 +369,11 @@ def _run_export(job_id: str) -> None:
         chosen = next((t for t in (scan.get("bgm") or []) if t.get("selected")), None)
         notes = list(scan.get("notes") or [])
         if chosen:
+            src_music = Path(chosen["path"])
+            if src_music.is_file() and src_music.parent.resolve() != bgm_dir.resolve():
+                copied = free_path(bgm_dir / src_music.name)
+                shutil.copy2(src_music, copied)
+                chosen = {**chosen, "path": str(copied)}
             db.add_progress(job_id, None, "exporting", 68, "배경음악 소리 크기를 맞추고 덕킹하는 중")
             mixed = free_path(bgm_dir / f"[Smart-Clip]_bgm_{tag8}_normalized.wav")
             climax_at = next((sum(float(c.get("duration") or 0) for c in cards[:i]) for i, c in enumerate(cards) if c.get("act") == "climax"), None)
@@ -435,12 +448,111 @@ def _run_export(job_id: str) -> None:
             shutil.rmtree(work, ignore_errors=True)
 
 
+def queue_lyria(job_id: str) -> dict:
+    job = db.get_studio_job(job_id)
+    if not job:
+        raise RuntimeError("스튜디오 작업을 찾지 못했습니다.")
+    if job["status"] != "reviewing":
+        raise RuntimeError("스토리보드 검수 단계에서만 Lyria로 새 곡을 만들 수 있습니다.")
+    ready = gemini_ready()
+    if not ready["configured"]:
+        raise RuntimeError(ready["error"] or "제미나이 열쇠가 없어 Lyria로 곡을 만들 수 없습니다.")
+    db.update_studio_job(job_id, status="lyria_queued", message="Lyria로 새 곡 만들기를 기다립니다.")
+    db.add_progress(job_id, None, "lyria_queued", 0, "Lyria로 새 곡 만들기를 기다립니다.")
+    return db.studio_snapshot(job_id) or {}
+
+
+def _project_dir_for_job(job: dict, options: dict, scan: dict) -> Path:
+    existing = job.get("output_dir")
+    if existing and Path(existing).exists():
+        out_dir = Path(existing)
+    else:
+        root = require_nas()
+        title = (scan.get("report") or {}).get("title") or options.get("intent") or "스튜디오"
+        out_dir = unique_project_dir(root, default_folder_name(str(title)[:40]))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        db.update_studio_job(job["id"], output_dir=str(out_dir))
+    (out_dir / "_generated_bgm").mkdir(parents=True, exist_ok=True)
+    return out_dir
+
+
+def _run_lyria(job_id: str) -> None:
+    job = db.get_studio_job(job_id)
+    if not job:
+        return
+    options = json.loads(job["settings_json"])
+    scan = json.loads(job["scan_json"] or "{}")
+    token = bind_job(job_id)
+    tag8 = job_id[:8]
+    try:
+        db.update_studio_job(job_id, status="lyria_generating", message="Lyria로 배경음악 후보 3곡을 만드는 중")
+        db.add_progress(job_id, None, "lyria_generating", 10, "Lyria로 배경음악 후보 3곡을 만드는 중")
+        ready = gemini_ready()
+        if not ready["configured"]:
+            raise RuntimeError(ready["error"] or "제미나이 열쇠가 없어 Lyria로 곡을 만들 수 없습니다.")
+        out_dir = _project_dir_for_job(job, options, scan)
+        bgm_dir = out_dir / "_generated_bgm"
+        preset = preset_of(options.get("preset"))
+        length_sec = _length_sec(options.get("length"))
+        prompt = f"{preset['label']} 배경음악. {options.get('intent') or ''}".strip()
+        tag = f"[Smart-Clip]_lyria_{tag8}"
+        made: list[Path] = []
+        failures: list[str] = []
+        tracks = list(scan.get("bgm") or [])
+        for i in range(3):
+            raise_if_cancelled()
+            db.add_progress(job_id, None, "lyria_generating", 15 + i * 25, f"{i + 1}곡째를 만드는 중")
+            try:
+                dest = generate_lyria(prompt, int(min(length_sec, 300)), free_path(bgm_dir / f"{tag}_{i + 1}.wav"))
+            except RuntimeError as exc:
+                failures.append(str(exc))
+                db.add_error(f"생성곡 {i + 1}을 만들지 못해 건너뜀: {exc}", job_id)
+                continue
+            made.append(dest)
+            tracks.append({"id": f"lyria-{tag8}-{i + 1}", "path": str(dest), "title": f"생성곡 {i + 1}", "selected": 0})
+        if not made:
+            raise RuntimeError(failures[-1] if failures else "Lyria가 곡을 만들지 못했습니다.")
+        chosen_path = made[0]
+        chosen_title = "생성곡 1"
+        first_sec = audio_seconds(chosen_path)
+        if first_sec < length_sec - 0.5:
+            long_path = join_to_length(made, length_sec, free_path(bgm_dir / f"{tag}_long.wav"))
+            chosen_path = long_path
+            chosen_title = f"생성곡 {len(made)}곡 이어 붙임"
+            tracks.append({"id": f"lyria-{tag8}-long", "path": str(long_path), "title": chosen_title, "selected": 0})
+        for track in tracks:
+            track["selected"] = 1 if track.get("path") == str(chosen_path) else 0
+        scan["bgm"] = tracks
+        notes = list(scan.get("notes") or [])
+        notes.append(f"Lyria로 곡 {len(made)}개를 만들었습니다. 파일 이름은 작업별 `[Smart-Clip]_lyria_{tag8}_*` 입니다.")
+        if failures:
+            notes.append(f"{len(failures)}곡은 Lyria가 음악을 주지 않아 뺐습니다.")
+        scan["notes"] = notes
+        db.update_studio_job(
+            job_id,
+            status="reviewing",
+            output_dir=str(out_dir),
+            message=f"Lyria 곡 {len(made)}개를 만들었습니다. 미리듣고 1곡을 고르세요.",
+            scan_json=json.dumps(scan, ensure_ascii=False),
+        )
+        db.add_progress(job_id, None, "reviewing", 100, "스토리보드 검수를 기다립니다.")
+    except Exception as exc:  # noqa: BLE001
+        if is_cancelled(job_id) or "작업을 중단했습니다" in str(exc):
+            db.update_studio_job(job_id, status="cancelled", message="작업을 중단했습니다.")
+            return
+        db.update_studio_job(job_id, status="reviewing", message=str(exc))
+        db.add_error(str(exc), job_id)
+        db.add_progress(job_id, None, "reviewing", 100, str(exc))
+    finally:
+        reset_job(token)
+
+
 def cancel_studio_job(job_id: str) -> dict:
     job = db.get_studio_job(job_id)
     if not job:
         raise RuntimeError("스튜디오 작업을 찾지 못했습니다.")
     mark_cancelled(job_id)
-    if job["status"] in SELECTING | EXPORTING | {"reviewing"}:
+    if job["status"] in SELECTING | EXPORTING | LYRIA | {"reviewing"}:
         db.update_studio_job(job_id, status="cancelled", message="작업을 중단했습니다.")
     return db.studio_snapshot(job_id) or {}
 

@@ -916,7 +916,7 @@ def latest_studio_job() -> dict[str, Any] | None:
 
 
 def mark_interrupted_studio_jobs(message: str) -> int:
-    stuck = [j for j in list_studio_jobs(50) if j["status"] in {"queued", "selecting", "export_queued", "exporting"}]
+    stuck = [j for j in list_studio_jobs(50) if j["status"] in {"queued", "selecting", "export_queued", "exporting", "lyria_queued", "lyria_generating"}]
     count = 0
     for job in stuck:
         update_studio_job(job["id"], status="failed", message=message)

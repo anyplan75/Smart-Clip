@@ -5,7 +5,9 @@ import { NativeBridge } from "@/components/NativeBridge";
 import { SettingsModal } from "@/components/SettingsModal";
 import {
   api,
+  apiUpload,
   apiUrl,
+  canUseDesktopDrop,
   formatBytes,
   getServerUrl,
   isIosLike,
@@ -36,7 +38,7 @@ const ACTS = [
   { id: "afterglow", label: "여운" },
 ] as const;
 
-const BUSY = new Set(["queued", "selecting", "export_queued", "exporting"]);
+const BUSY = new Set(["queued", "selecting", "export_queued", "exporting", "lyria_queued", "lyria_generating"]);
 
 export default function HomePage() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
@@ -49,6 +51,9 @@ export default function HomePage() {
   const [nasFolder, setNasFolder] = useState("");
   const [folders, setFolders] = useState<NasFolder[]>([]);
   const [referenceUrl, setReferenceUrl] = useState("");
+  const [referencePath, setReferencePath] = useState("");
+  const [desktopDrop, setDesktopDrop] = useState(false);
+  const [refDragging, setRefDragging] = useState(false);
   const [intent, setIntent] = useState("");
   const [preset, setPreset] = useState<(typeof PRESETS)[number]["id"]>("documentary");
   const [length, setLength] = useState("60");
@@ -71,6 +76,7 @@ export default function HomePage() {
   useEffect(() => {
     const saved = getServerUrl();
     setServerUrlState(saved);
+    setDesktopDrop(canUseDesktopDrop());
     if (isNativeApp() && !saved) {
       setError("먼저 설정에서 서버 주소를 저장해 주세요.");
       setSettingsOpen(true);
@@ -112,7 +118,7 @@ export default function HomePage() {
       .then((data) => {
         if (!data.job) return;
         setJob(data.job);
-        if (data.job.status === "reviewing") setStage(2);
+        if (data.job.status === "reviewing" || data.job.status === "lyria_queued" || data.job.status === "lyria_generating") setStage(2);
         if (data.job.status === "exporting" || data.job.status === "export_queued" || data.job.status === "done") setStage(3);
       })
       .catch(() => undefined);
@@ -124,7 +130,7 @@ export default function HomePage() {
     source.onmessage = (event) => {
       const next = JSON.parse(event.data) as StudioJob;
       setJob(next);
-      if (next.status === "reviewing") setStage(2);
+      if (next.status === "reviewing" || next.status === "lyria_queued" || next.status === "lyria_generating") setStage(2);
       if (next.status === "exporting" || next.status === "export_queued" || next.status === "done") setStage(3);
     };
     source.onerror = () => source.close();
@@ -137,7 +143,7 @@ export default function HomePage() {
       api<StudioJob>(`/api/studio/jobs/${job.id}`)
         .then((next) => {
           setJob(next);
-          if (next.status === "reviewing") setStage(2);
+          if (next.status === "reviewing" || next.status === "lyria_queued" || next.status === "lyria_generating") setStage(2);
           if (next.status === "done" || next.status === "exporting") setStage(3);
         })
         .catch(() => undefined);
@@ -174,6 +180,7 @@ export default function HomePage() {
           length: chosenLength,
           ratio,
           reference_url: referenceUrl,
+          reference_path: referencePath,
           pad_before: padBefore,
           pad_after: padAfter,
           mismatch,
@@ -206,6 +213,32 @@ export default function HomePage() {
       setJob(data.job);
     } catch (err) {
       setError(err instanceof Error ? err.message : "스토리보드를 고치지 못했습니다.");
+    }
+  }
+
+  async function uploadReference(file: File) {
+    setError("");
+    const name = file.name.toLowerCase();
+    if (!name.endsWith(".mp4") && !name.endsWith(".mov") && !file.type.startsWith("video/")) {
+      setError("레퍼런스는 MP4 또는 MOV 영상 파일만 넣을 수 있습니다.");
+      return;
+    }
+    try {
+      const saved = await apiUpload<{ path: string; name: string }>("/api/stage2/upload", file);
+      setReferencePath(saved.path);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "레퍼런스 파일을 올리지 못했습니다.");
+    }
+  }
+
+  async function startLyria() {
+    if (!job?.id) return;
+    setError("");
+    try {
+      const data = await api<{ job: StudioJob }>(`/api/studio/jobs/${job.id}/lyria`, { method: "POST" });
+      setJob(data.job);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lyria로 새 곡을 시작하지 못했습니다.");
     }
   }
 
@@ -266,21 +299,32 @@ export default function HomePage() {
           setSourceKind("youtube");
         }}
       />
-      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-[var(--line)] px-3 py-2 sm:h-14 sm:flex-nowrap sm:py-0">
-        <strong className="shrink-0 whitespace-nowrap text-base">Smart Clip</strong>
-        <div className="flex min-w-0 flex-1 overflow-x-auto rounded-lg border border-[var(--line)] p-0.5 text-xs sm:flex-none sm:text-sm">
+      <header className="flex shrink-0 flex-col gap-2 border-b border-[var(--line)] px-3 py-2 sm:h-14 sm:flex-row sm:items-center sm:gap-2 sm:py-0">
+        <div className="flex items-center gap-2">
+          <strong className="shrink-0 whitespace-nowrap text-base">Smart Clip</strong>
+          <div className="ml-auto flex shrink-0 items-center gap-2 text-xs sm:hidden">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--line)] px-2 py-1">
+              <span className={`h-2 w-2 rounded-full ${nasOk ? "bg-[var(--ok)]" : "bg-[var(--danger)]"}`} />
+              NAS {formatBytes(status?.nas.free_bytes ?? null)}
+            </span>
+            <button type="button" className="rounded-md border border-[var(--line)] px-2 py-1" onClick={() => setSettingsOpen(true)} aria-label="설정">
+              ⚙
+            </button>
+          </div>
+        </div>
+        <div className="grid w-full grid-cols-3 gap-1 rounded-lg border border-[var(--line)] p-0.5 text-[11px] leading-tight sm:flex sm:w-auto sm:flex-none sm:text-sm">
           {STAGES.map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => setStage(item.id)}
-              className={`shrink-0 rounded-md px-2 py-1 ${stage === item.id ? "bg-[var(--accent)] text-black" : "text-slate-300"}`}
+              className={`rounded-md px-1 py-1 text-center sm:whitespace-nowrap sm:px-2 ${stage === item.id ? "bg-[var(--accent)] text-black" : "text-slate-300"}`}
             >
               {item.label}
             </button>
           ))}
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2 text-xs">
+        <div className="ml-auto hidden shrink-0 items-center gap-2 text-xs sm:flex">
           <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--line)] px-2 py-1">
             <span className={`h-2 w-2 rounded-full ${nasOk ? "bg-[var(--ok)]" : "bg-[var(--danger)]"}`} />
             NAS {formatBytes(status?.nas.free_bytes ?? null)}
@@ -318,6 +362,48 @@ export default function HomePage() {
                 </select>
               )}
               <input className="w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" placeholder="레퍼런스 주소 (선택)" value={referenceUrl} onChange={(e) => setReferenceUrl(e.target.value)} />
+              {desktopDrop ? (
+                <div
+                  onDragEnter={(event) => {
+                    event.preventDefault();
+                    setRefDragging(true);
+                  }}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setRefDragging(true);
+                  }}
+                  onDragLeave={() => setRefDragging(false)}
+                  onDrop={async (event) => {
+                    event.preventDefault();
+                    setRefDragging(false);
+                    const file = event.dataTransfer.files?.[0];
+                    if (file) await uploadReference(file);
+                  }}
+                  className={`rounded-xl border border-dashed p-3 text-sm text-slate-300 ${refDragging ? "border-[var(--accent)]" : "border-[var(--line)]"}`}
+                >
+                  레퍼런스 영상 파일(MP4/MOV)을 끌어다 놓으세요.
+                  {referencePath ? <p className="mt-2 text-slate-200">파일: {referencePath.split("/").pop()}</p> : null}
+                </div>
+              ) : (
+                <label className="inline-flex cursor-pointer rounded-xl border border-[var(--line)] px-3 py-2 text-sm">
+                  레퍼런스 영상 파일 고르기
+                  <input
+                    type="file"
+                    accept=".mp4,.mov,video/mp4,video/quicktime"
+                    className="hidden"
+                    onChange={async (event) => {
+                      const file = event.target.files?.[0];
+                      if (file) await uploadReference(file);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+              )}
+              {referencePath ? (
+                <button type="button" className="self-start text-xs text-slate-400" onClick={() => setReferencePath("")}>
+                  레퍼런스 파일 지우기
+                </button>
+              ) : null}
               <input className="w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" placeholder="한 줄 기획 의도" value={intent} onChange={(e) => setIntent(e.target.value)} />
               <div className="grid gap-2 sm:grid-cols-3">
                 {PRESETS.map((item) => (
@@ -374,8 +460,23 @@ export default function HomePage() {
                     </label>
                   ))
                 ) : (
-                  <p className="text-xs text-slate-400">NAS 배경음악이 없습니다. 음악 없이 진행할 수 있습니다.</p>
+                  <p className="text-xs text-slate-400">NAS 배경음악이 없습니다. 음악 없이 진행하거나 Lyria로 새 곡을 만들 수 있습니다.</p>
                 )}
+                {job?.status === "lyria_queued" || job?.status === "lyria_generating" ? (
+                  <button type="button" className="w-full rounded-xl bg-[var(--danger)] px-4 py-3 text-sm font-semibold text-white" onClick={cancelJob}>
+                    작업 중단
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={job?.status !== "reviewing"}
+                    className="rounded-xl border border-[var(--line)] px-4 py-2 text-sm disabled:opacity-50"
+                    onClick={startLyria}
+                  >
+                    Lyria로 새 곡 만들기
+                  </button>
+                )}
+                <p className="text-xs text-slate-400">곡 파일 이름은 작업마다 `[Smart-Clip]_lyria_작업번호앞8자리_1~3` 입니다. 있는 파일은 덮어쓰지 않습니다.</p>
               </div>
             </div>
             {ACTS.map((act) => (

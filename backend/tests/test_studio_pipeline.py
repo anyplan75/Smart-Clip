@@ -133,6 +133,59 @@ def test_avoid_same_shot_swaps_when_possible():
     assert out[0]["shot"] != out[1]["shot"]
 
 
+def test_lyria_blocked_until_review(tmp_path, monkeypatch):
+    from app import db
+    from app.config import settings
+    from app.studio_worker import queue_lyria
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    db.init_db()
+    job_id = db.create_studio_job({"intent": "요약"})
+    try:
+        queue_lyria(job_id)
+        raise AssertionError("검수 전에 Lyria를 시작하면 안 됩니다.")
+    except RuntimeError as exc:
+        assert "검수" in str(exc)
+
+
+def test_lyria_uses_job_filenames(monkeypatch, tmp_path):
+    from app import db
+    from app.config import settings
+    from app import studio_worker
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(studio_worker, "require_nas", lambda: tmp_path / "nas")
+    (tmp_path / "nas").mkdir()
+    monkeypatch.setattr(studio_worker, "gemini_ready", lambda: {"configured": True, "error": None})
+    made = []
+
+    def fake_lyria(prompt, seconds, dest, attempts=3):
+        dest = dest.with_suffix(".mp3")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"ID3fake")
+        made.append(dest.name)
+        return dest
+
+    monkeypatch.setattr(studio_worker, "generate_lyria", fake_lyria)
+    monkeypatch.setattr(studio_worker, "audio_seconds", lambda path: 80.0)
+    def fake_join(paths, target, dest, crossfade=3.0):
+        dest.write_bytes(b"join")
+        return dest
+
+    monkeypatch.setattr(studio_worker, "join_to_length", fake_join)
+    db.init_db()
+    job_id = db.create_studio_job({"intent": "요약", "preset": "lecture", "length": "60"})
+    db.update_studio_job(job_id, status="reviewing", scan_json='{"cards":[],"bgm":[],"notes":[],"report":{"title":"시험"}}')
+    studio_worker.queue_lyria(job_id)
+    studio_worker._run_lyria(job_id)
+    snap = db.studio_snapshot(job_id)
+    assert snap["status"] == "reviewing"
+    tag8 = job_id[:8]
+    assert any(name.startswith(f"[Smart-Clip]_lyria_{tag8}_") for name in made)
+    assert any(t["id"].startswith("lyria-") for t in snap["scan"]["bgm"])
+    assert made[0].startswith(f"[Smart-Clip]_lyria_{tag8}_1")
+
+
 def test_export_paths_use_chosen_media_root(monkeypatch):
     from app.studio_worker import _clip_reason, _place_mac_paths
 
