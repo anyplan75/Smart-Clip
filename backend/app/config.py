@@ -75,3 +75,9 @@ def ensure_data_dirs() -> None:
     settings.tmp_dir.mkdir(parents=True, exist_ok=True)
     settings.thumb_dir.mkdir(parents=True, exist_ok=True)
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        from .api_keys import apply_saved_keys
+
+        apply_saved_keys()
+    except Exception:
+        pass

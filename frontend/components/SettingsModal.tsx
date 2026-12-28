@@ -1,7 +1,9 @@
 "use client";
 
+import { ApiKeySettings } from "@/components/ApiKeySettings";
 import { NasPathSettings } from "@/components/NasPathSettings";
 import { ServerSettings } from "@/components/ServerSettings";
+import { StudioSettings } from "@/components/StudioSettings";
 import { YoutubeCookieSettings } from "@/components/YoutubeCookieSettings";
 
 type Props = {
@@ -9,9 +11,26 @@ type Props = {
   onClose: () => void;
   onServerSaved: (url: string) => void;
   onNasSaved: () => void;
+  padBefore: number;
+  padAfter: number;
+  mismatch: string;
+  onPadBefore: (n: number) => void;
+  onPadAfter: (n: number) => void;
+  onMismatch: (v: string) => void;
 };
 
-export function SettingsModal({ open, onClose, onServerSaved, onNasSaved }: Props) {
+export function SettingsModal({
+  open,
+  onClose,
+  onServerSaved,
+  onNasSaved,
+  padBefore,
+  padAfter,
+  mismatch,
+  onPadBefore,
+  onPadAfter,
+  onMismatch,
+}: Props) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/60 p-4 pt-16" onClick={onClose}>
@@ -29,6 +48,15 @@ export function SettingsModal({ open, onClose, onServerSaved, onNasSaved }: Prop
           <ServerSettings onSaved={onServerSaved} />
           <NasPathSettings onSaved={onNasSaved} />
           <YoutubeCookieSettings />
+          <ApiKeySettings />
+          <StudioSettings
+            padBefore={padBefore}
+            padAfter={padAfter}
+            mismatch={mismatch}
+            onPadBefore={onPadBefore}
+            onPadAfter={onPadAfter}
+            onMismatch={onMismatch}
+          />
         </div>
       </div>
     </div>

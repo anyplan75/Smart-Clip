@@ -43,6 +43,10 @@ from .stage2_worker import rebuild_timeline, start_stage2_worker
 from .urls import extract_youtube_urls
 from .reference_flow import get_or_analyze_style_card
 from .worker import cancel_job, retry_failed, save_selected, start_worker
+from .api_keys import key_status, save_keys
+from .audio_bgm import list_nas_bgm
+from .studio_presets import PRESETS
+from .studio_worker import cancel_studio_job, queue_export, start_studio_worker, studio_result_view, update_board
 
 app = FastAPI(title="Smart-Clip", version="0.1.0")
 app.add_middleware(
@@ -68,6 +72,7 @@ def on_startup() -> None:
     db.init_db()
     start_worker()
     start_stage2_worker()
+    start_studio_worker()
 
 
 class ParseBody(BaseModel):
@@ -217,6 +222,47 @@ class EditBody(BaseModel):
 
 class MediaRootBody(BaseModel):
     media_root: str = ""
+
+
+class StudioBody(BaseModel):
+    source_kind: str = "youtube"
+    youtube_text: str = ""
+    urls: list[str] = Field(default_factory=list)
+    nas_folder: str = ""
+    intent: str = ""
+    preset: str = "documentary"
+    length: str = "60"
+    ratio: str = "16:9"
+    reference_url: str = ""
+    reference_path: str = ""
+    pad_before: float = 3
+    pad_after: float = 3
+    mismatch: str = "blur"
+    ducking: bool = True
+    fps: str = "30"
+    media_root: str = ""
+
+
+class StudioBoardBody(BaseModel):
+    order: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    include: list[str] = Field(default_factory=list)
+    motions: dict[str, str] = Field(default_factory=dict)
+    bgm_id: str = ""
+
+
+class StudioExportBody(BaseModel):
+    media_root: str = ""
+    mismatch: str = "blur"
+    ducking: bool = True
+    pad_before: float | None = None
+    pad_after: float | None = None
+
+
+class ApiKeyBody(BaseModel):
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+    anthropic_api_key: str = ""
 
 
 class BlueprintBody(BaseModel):
@@ -662,3 +708,125 @@ def thumb(name: str):
     if safe and "." not in safe:
         raise HTTPException(status_code=404, detail="미리보기 그림이 없습니다.")
     raise HTTPException(status_code=404, detail="미리보기 그림이 없습니다.")
+
+
+@app.get("/api/keys")
+def get_keys() -> dict:
+    return key_status()
+
+
+@app.post("/api/keys")
+def post_keys(body: ApiKeyBody) -> dict:
+    return save_keys(body.model_dump())
+
+
+@app.get("/api/studio/presets")
+def studio_presets() -> dict:
+    return {"presets": list(PRESETS.values())}
+
+
+@app.get("/api/studio/bgm")
+def studio_bgm() -> dict:
+    try:
+        return {"tracks": list_nas_bgm()}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/jobs")
+def create_studio_job_api(body: StudioBody) -> dict:
+    payload = body.model_dump()
+    if payload["source_kind"] == "nas":
+        if not (payload.get("nas_folder") or "").strip():
+            raise HTTPException(status_code=400, detail="NAS 폴더를 골라 주세요.")
+        try:
+            folder = resolve_source_folder(payload["nas_folder"])
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        payload["nas_folder"] = str(folder)
+    else:
+        urls = payload.get("urls") or extract_youtube_urls(payload.get("youtube_text") or "")
+        if not urls:
+            raise HTTPException(status_code=400, detail="유튜브 주소를 넣어 주세요.")
+        payload["urls"] = urls
+    if not (payload.get("intent") or "").strip():
+        raise HTTPException(status_code=400, detail="한 줄 기획 의도를 적어 주세요.")
+    try:
+        payload["media_root"] = normalize_media_root(payload.get("media_root"))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    job_id = db.create_studio_job(payload, payload.get("nas_folder") or "")
+    return {"job_id": job_id, "job": studio_result_view(db.studio_snapshot(job_id))}
+
+
+@app.get("/api/studio/jobs/latest")
+def studio_latest() -> dict:
+    return {"job": studio_result_view(db.latest_studio_job())}
+
+
+@app.get("/api/studio/jobs/{job_id}")
+def studio_detail(job_id: str) -> dict:
+    snap = studio_result_view(db.studio_snapshot(job_id))
+    if not snap:
+        raise HTTPException(status_code=404, detail="스튜디오 작업을 찾지 못했습니다.")
+    return snap
+
+
+@app.get("/api/studio/jobs/{job_id}/events")
+async def studio_events(job_id: str):
+    if not db.get_studio_job(job_id):
+        raise HTTPException(status_code=404, detail="스튜디오 작업을 찾지 못했습니다.")
+
+    async def gen():
+        last = ""
+        while True:
+            snap = studio_result_view(db.studio_snapshot(job_id))
+            payload = json.dumps(snap, ensure_ascii=False)
+            if payload != last:
+                yield f"data: {payload}\n\n"
+                last = payload
+            if snap and snap.get("status") in {"reviewing", "done", "failed", "cancelled"}:
+                yield f"data: {payload}\n\n"
+                break
+            await asyncio.sleep(1)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.post("/api/studio/jobs/{job_id}/cancel")
+def studio_cancel(job_id: str) -> dict:
+    try:
+        return {"job": cancel_studio_job(job_id)}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/studio/jobs/{job_id}/board")
+def studio_board(job_id: str, body: StudioBoardBody) -> dict:
+    try:
+        return {"job": studio_result_view(update_board(job_id, body.model_dump()))}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/jobs/{job_id}/export")
+def studio_export(job_id: str, body: StudioExportBody) -> dict:
+    extra = {k: v for k, v in body.model_dump().items() if v not in (None, "")}
+    try:
+        return {"job": studio_result_view(queue_export(job_id, extra))}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/studio/jobs/{job_id}/bgm/{bgm_id}/audio")
+def studio_bgm_audio(job_id: str, bgm_id: str):
+    snap = db.studio_snapshot(job_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="스튜디오 작업을 찾지 못했습니다.")
+    track = next((t for t in (snap.get("scan") or {}).get("bgm") or [] if t.get("id") == bgm_id), None)
+    if not track:
+        raise HTTPException(status_code=404, detail="고른 배경음악을 찾지 못했습니다.")
+    path = Path(track["path"])
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="배경음악 파일을 찾지 못했습니다.")
+    return FileResponse(path)

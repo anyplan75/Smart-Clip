@@ -331,6 +331,8 @@ def build_fcpxml(
                 "duration": duration,
                 "start": start,
                 "marker": clip.get("reason") or name or "구간",
+                "role": clip.get("role") or "video",
+                "jl": clip.get("jl") or "",
                 "anchors": [],
             }
         )
@@ -392,9 +394,15 @@ def build_fcpxml(
 
     spine_xml = []
     for c in spine:
+        extra = f' videoRole="{_attr(c.get("role") or "video")}"'
+        # J/L컷: 소리는 화면보다 조금 먼저(J) 또는 늦게(L) 시작합니다.
+        if c.get("jl") == "j":
+            extra += f' audioStart="{fmt_time(max(Fraction(0), c["start"] - seq_frame * 6))}"'
+        elif c.get("jl") == "l":
+            extra += f' audioStart="{fmt_time(c["start"] + seq_frame * 6)}"'
         spine_xml.append(
             f'<asset-clip ref="{c["ref"]}" name="{_attr(c["name"])}" offset="{fmt_time(c["offset"])}" '
-            f'duration="{fmt_time(c["duration"])}" start="{fmt_time(c["start"])}">'
+            f'duration="{fmt_time(c["duration"])}" start="{fmt_time(c["start"])}"{extra}>'
             + "".join(c["anchors"])
             + f'<marker start="{fmt_time(c["start"])}" duration="{fmt_time(seq_frame)}" value="{_attr(c["marker"])}"/>'
             "</asset-clip>"

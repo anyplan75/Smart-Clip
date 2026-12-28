@@ -25,6 +25,7 @@ EDIT_JOBS = '"[Smart-Clip]_edit_jobs"'
 BLUEPRINTS = '"[Smart-Clip]_style_blueprints"'
 PROJECTS = '"[Smart-Clip]_projects"'
 BGM = '"[Smart-Clip]_bgm_candidates"'
+STUDIO = '"[Smart-Clip]_studio_jobs"'
 
 
 def _now() -> str:
@@ -149,6 +150,17 @@ def init_db() -> None:
                     title TEXT,
                     selected INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {STUDIO} (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    source_folder TEXT,
+                    output_dir TEXT,
+                    settings_json TEXT NOT NULL,
+                    scan_json TEXT,
+                    message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
                 """
             )
@@ -830,3 +842,84 @@ def mark_interrupted_edit_jobs(message: str) -> int:
     """서버가 꺼질 때 돌던 자동편집은 이어서 돌 수 없으므로, 화면에 멈춘 이유를 남깁니다."""
     stuck = [j for j in list_edit_jobs(200) if j["status"] == "working"]
     return sum(1 for job in stuck if stop_edit_job(job["id"], message, status="failed"))
+
+
+def create_studio_job(settings_obj: dict[str, Any], source_folder: str = "") -> str:
+    job_id = str(uuid.uuid4())
+    now = _now()
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"""INSERT INTO {STUDIO}
+                    (id, status, source_folder, output_dir, settings_json, scan_json, message, created_at, updated_at)
+                    VALUES (?, 'queued', ?, NULL, ?, '{{}}', '1차 선별 대기열에 넣었습니다.', ?, ?)""",
+                (job_id, source_folder, json.dumps(settings_obj, ensure_ascii=False), now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    add_progress(job_id, None, "queued", 0, "1차 선별 대기열에 넣었습니다.")
+    return job_id
+
+
+def update_studio_job(job_id: str, **fields: Any) -> None:
+    if not fields:
+        return
+    fields["updated_at"] = _now()
+    keys = ", ".join(f"{k}=?" for k in fields)
+    values = list(fields.values()) + [job_id]
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {STUDIO} SET {keys} WHERE id=?", values)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_studio_job(job_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            row = conn.execute(f"SELECT * FROM {STUDIO} WHERE id=?", (job_id,)).fetchone()
+            return _row(row)
+        finally:
+            conn.close()
+
+
+def list_studio_jobs(limit: int = 20) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(f"SELECT * FROM {STUDIO} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def studio_snapshot(job_id: str) -> dict[str, Any] | None:
+    job = get_studio_job(job_id)
+    if not job:
+        return None
+    job["settings"] = json.loads(job.pop("settings_json") or "{}")
+    job["scan"] = json.loads(job.pop("scan_json") or "{}")
+    job["errors"] = list_errors(job_id)
+    job["progress"] = latest_progress(job_id)
+    job["percent"] = int((job.get("progress") or {}).get("percent") or 0)
+    return job
+
+
+def latest_studio_job() -> dict[str, Any] | None:
+    jobs = list_studio_jobs(1)
+    return studio_snapshot(jobs[0]["id"]) if jobs else None
+
+
+def mark_interrupted_studio_jobs(message: str) -> int:
+    stuck = [j for j in list_studio_jobs(50) if j["status"] in {"queued", "selecting", "export_queued", "exporting"}]
+    count = 0
+    for job in stuck:
+        update_studio_job(job["id"], status="failed", message=message)
+        add_error(message, job["id"])
+        count += 1
+    return count

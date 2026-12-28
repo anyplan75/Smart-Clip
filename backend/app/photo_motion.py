@@ -37,16 +37,61 @@ def _ffmpeg_ready_photo(photo: Path, dest: Path) -> Path:
     return converted
 
 
-def ken_burns(photo: Path, dest: Path, seconds: float = 4.0, width: int = 1920, height: int = 1080) -> Path:
+def _photo_size(photo: Path) -> tuple[int, int] | None:
+    try:
+        from PIL import Image
+
+        with Image.open(photo) as img:
+            return img.size
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _mismatch_filter(photo: Path, width: int, height: int, mismatch: str, frames: int) -> str:
+    size = _photo_size(photo)
+    ratio_diff = False
+    if size and size[1]:
+        src_ratio = size[0] / size[1]
+        dst_ratio = width / max(1, height)
+        ratio_diff = abs(src_ratio - dst_ratio) > 0.08
+    zoom = (
+        f"zoompan=z='min(zoom+0.0008,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps=30"
+    )
+    if not ratio_diff:
+        return (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},"
+            f"{zoom}"
+        )
+    if mismatch == "split":
+        half = max(2, width // 2)
+        return (
+            f"split[a][b];"
+            f"[a]scale={half}:{height}:force_original_aspect_ratio=increase,crop={half}:{height}[left];"
+            f"[b]scale={half}:{height}:force_original_aspect_ratio=increase,crop={half}:{height},hflip[right];"
+            f"[left][right]hstack=inputs=2,{zoom}"
+        )
+    return (
+        f"split[bg][fg];"
+        f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=20:2[bg2];"
+        f"[fg]scale={width}:{height}:force_original_aspect_ratio=decrease[fg2];"
+        f"[bg2][fg2]overlay=(W-w)/2:(H-h)/2,{zoom}"
+    )
+
+
+def ken_burns(
+    photo: Path,
+    dest: Path,
+    seconds: float = 4.0,
+    width: int = 1920,
+    height: int = 1080,
+    mismatch: str = "blur",
+) -> Path:
     if not shutil.which("ffmpeg"):
         raise RuntimeError("FFmpeg가 없어 사진을 영상으로 바꾸지 못했습니다.")
     photo = _ffmpeg_ready_photo(photo, dest)
     frames = max(24, int(seconds * 30))
-    vf = (
-        f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-        f"crop={width}:{height},"
-        f"zoompan=z='min(zoom+0.0008,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps=30"
-    )
+    vf = _mismatch_filter(photo, width, height, mismatch or "blur", frames)
     cmd = ["ffmpeg", "-y", "-loop", "1", "-i", str(photo), "-vf", vf, "-t", f"{seconds:.2f}", *_encoder(), str(dest)]
     try:
         subprocess.check_output(cmd, stderr=subprocess.STDOUT)
@@ -81,13 +126,21 @@ def veo_clip(photo: Path, dest: Path, prompt: str) -> Path:
 
 
 def make_photo_clip(
-    photo: Path, dest: Path, mode: str, important: bool, direction: str = "", seconds: float = 4.0
+    photo: Path,
+    dest: Path,
+    mode: str,
+    important: bool,
+    direction: str = "",
+    seconds: float = 4.0,
+    width: int = 1920,
+    height: int = 1080,
+    mismatch: str = "blur",
 ) -> Path:
     camera = "시네마틱 카메라 무빙"
     if direction.strip():
         camera = f"{camera}\n편집 방향:\n{direction.strip()}"
     if mode == "kenburns":
-        return ken_burns(photo, dest, seconds)
+        return ken_burns(photo, dest, seconds, width, height, mismatch)
     if mode == "parallax":
         return parallax_25d(photo, dest, seconds)
     if mode == "veo":
@@ -102,5 +155,5 @@ def make_photo_clip(
         try:
             return parallax_25d(photo, dest, seconds)
         except RuntimeError:
-            return ken_burns(photo, dest, seconds)
-    return ken_burns(photo, dest, seconds)
+            return ken_burns(photo, dest, seconds, width, height, mismatch)
+    return ken_burns(photo, dest, seconds, width, height, mismatch)

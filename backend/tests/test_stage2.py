@@ -126,7 +126,7 @@ def test_mix_mode_falls_back_to_ken_burns(monkeypatch, tmp_path: Path):
     made = []
     monkeypatch.setattr(photo_motion, "veo_clip", not_ready)
     monkeypatch.setattr(photo_motion, "parallax_25d", not_ready)
-    monkeypatch.setattr(photo_motion, "ken_burns", lambda photo, dest, seconds=4.0: made.append(dest) or dest)
+    monkeypatch.setattr(photo_motion, "ken_burns", lambda photo, dest, *args, **kwargs: made.append(dest) or dest)
     dest = tmp_path / "photo_001.mp4"
     assert photo_motion.make_photo_clip(tmp_path / "a.jpg", dest, "mix", important=True) == dest
     assert made == [dest]

@@ -183,6 +183,50 @@ export type JobSummary = {
   skipped_count?: number;
 };
 
+export type StudioCard = {
+  id: string;
+  kind: string;
+  source_type?: string;
+  title: string;
+  shot?: string;
+  place?: string;
+  color?: string;
+  emotion?: string;
+  reason?: string;
+  duration?: number;
+  act?: string;
+  act_label?: string;
+  excluded?: boolean;
+  motion?: string;
+  thumb_name?: string | null;
+  captions?: string;
+};
+
+export type StudioJob = {
+  id: string;
+  status: string;
+  message: string | null;
+  output_dir: string | null;
+  settings: Record<string, unknown>;
+  scan: {
+    cards?: StudioCard[];
+    bgm?: { id: string; path: string; title: string; selected: number }[];
+    notes?: string[];
+    meta_note?: string;
+    hq_download?: boolean;
+    report?: Record<string, unknown>;
+  };
+  errors: { message: string }[];
+  progress: { percent: number; message: string; stage: string } | null;
+  percent?: number;
+  result?: {
+    folder: string;
+    mac_folder: string;
+    finder_mac_only?: boolean;
+    files: { label: string; path: string; mac_path: string; name?: string; exists: boolean }[];
+  };
+};
+
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
 
 export function jobStatusLabel(status: string): string {
