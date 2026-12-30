@@ -21,6 +21,7 @@ from .youtube import download_best_video, download_original_audio, expand_urls, 
 
 AUDIO_NOTE = "원본 음원, 다시 압축하지 않음"
 KINDS = {"video", "audio"}
+YOUTUBE_DIR_NAME = "YOUTUBE"
 
 _started = False
 _lock = threading.Lock()
@@ -55,7 +56,7 @@ def queue_save(kind: str, urls: list[str]) -> dict:
     cleaned = [str(url).strip() for url in urls if str(url).strip()]
     if not cleaned:
         raise RuntimeError("유튜브 주소를 넣어 주세요.")
-    require_nas()
+    require_youtube_root()
     job_id = db.create_youtube_save(chosen, cleaned)
     return db.youtube_save_snapshot(job_id) or {}
 
@@ -94,6 +95,20 @@ def save_view(snap: dict | None) -> dict | None:
     return snap
 
 
+def require_youtube_root() -> Path:
+    """유튜브 저장은 video 공유의 YOUTUBE 폴더에 둡니다. 없으면 만듭니다."""
+    nas = require_nas()
+    root = nas.parent / YOUTUBE_DIR_NAME
+    if str(nas).startswith("/Volumes/"):
+        share = Path("/Volumes") / nas.relative_to("/Volumes").parts[0]
+        if not share.exists():
+            raise RuntimeError("NAS 영상 공유가 맥에 연결되어 있지 않습니다. 연결한 뒤 다시 해 주세요.")
+    root.mkdir(parents=False, exist_ok=True)
+    if not root.is_dir():
+        raise RuntimeError("유튜브 저장 폴더를 만들지 못했습니다.")
+    return root
+
+
 def _file_stem(kind: str, title: str, video_id: str | None) -> str:
     safe = sanitize_name(title)
     vid = sanitize_name(str(video_id or "id"), "id")
@@ -121,11 +136,11 @@ def run_save(job_id: str) -> None:
     try:
         db.update_youtube_save(job_id, status="working", message="유튜브 목록을 읽는 중입니다.")
         db.add_progress(job_id, None, "working", 5, "유튜브 목록을 읽는 중입니다.")
-        nas = require_nas()
+        youtube_root = require_youtube_root()
         title, videos, excluded = expand_urls(snap["urls"])
         if not videos:
             raise RuntimeError("받을 영상이 없습니다. 비공개·삭제·제목 없는 영상만 있는지 확인해 주세요.")
-        folder = unique_project_dir(nas, default_folder_name(title if title != "playlist" else "유튜브저장"))
+        folder = unique_project_dir(youtube_root, default_folder_name(title if title != "playlist" else "유튜브저장"))
         folder.mkdir(parents=True, exist_ok=True)
         db.update_youtube_save(job_id, output_dir=str(folder))
         total = len(videos)

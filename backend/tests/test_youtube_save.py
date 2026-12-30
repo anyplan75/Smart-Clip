@@ -104,6 +104,8 @@ def test_playlist_saves_each_item(monkeypatch, tmp_path):
     names = {Path(item["path"]).name for item in files}
     assert any(name.startswith("[Smart-Clip]_youtube_audio_하나_aaa") for name in names)
     assert any(name.startswith("[Smart-Clip]_youtube_audio_둘_bbb") for name in names)
+    assert all("/YOUTUBE/" in item["path"] for item in files)
+    assert (tmp_path / "YOUTUBE").is_dir()
 
 
 def test_second_save_does_not_overwrite(monkeypatch, tmp_path):
@@ -124,7 +126,7 @@ def test_second_save_does_not_overwrite(monkeypatch, tmp_path):
     def fake_video(url, dest_stem):
         dest_stem.parent.mkdir(parents=True, exist_ok=True)
         path = dest_stem.with_suffix(".mp4")
-        path.write_bytes(b"first" if not (nas / "marker").exists() else b"second")
+        path.write_bytes(b"first" if not (tmp_path / "marker").exists() else b"second")
         return path
 
     monkeypatch.setattr(youtube_save, "download_best_video", fake_video)
@@ -134,7 +136,7 @@ def test_second_save_does_not_overwrite(monkeypatch, tmp_path):
     first_snap = db.youtube_save_snapshot(first["id"])
     first_path = Path(first_snap["result"]["files"][0]["path"])
     original = first_path.read_bytes()
-    (nas / "marker").write_text("x")
+    (tmp_path / "marker").write_text("x")
     # 같은 프로젝트 폴더가 이미 있으면 폴더 이름에 _2가 붙습니다. 기존 파일은 그대로입니다.
     second = queue_save("video", ["https://youtu.be/aaa"])
     run_save(second["id"])
@@ -144,6 +146,8 @@ def test_second_save_does_not_overwrite(monkeypatch, tmp_path):
     assert first_path.read_bytes() == original
     assert second_path.is_file()
     assert second_path != first_path
+    assert "/YOUTUBE/" in str(first_path)
+    assert "/YOUTUBE/" in str(second_path)
 
 
 def test_bad_kind_is_rejected(monkeypatch, tmp_path):
@@ -157,6 +161,24 @@ def test_bad_kind_is_rejected(monkeypatch, tmp_path):
         raise AssertionError("잘못된 종류를 받으면 안 됩니다.")
     except RuntimeError as exc:
         assert "골라" in str(exc)
+
+
+def test_youtube_root_is_sibling_of_smart_clip(monkeypatch, tmp_path):
+    from app import youtube_save
+
+    share = tmp_path / "video"
+    smart = share / "Smart Clip"
+    smart.mkdir(parents=True)
+    monkeypatch.setattr(youtube_save, "require_nas", lambda: smart)
+    root = youtube_save.require_youtube_root()
+    assert root == share / "YOUTUBE"
+    assert root.is_dir()
+    # 두 번째에도 같은 폴더를 쓰고, 이미 있는 파일은 건드리지 않습니다.
+    keep = smart / "keep.txt"
+    keep.write_text("keep")
+    again = youtube_save.require_youtube_root()
+    assert again == root
+    assert keep.read_text() == "keep"
 
 
 def test_audio_stem_uses_project_prefix():
