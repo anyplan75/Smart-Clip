@@ -15,6 +15,7 @@ import {
   NasFolder,
   StudioJob,
   SystemStatus,
+  YoutubeSaveJob,
 } from "@/lib/api";
 import { extractYoutubeUrls, NO_YOUTUBE_ERROR } from "@/lib/urls";
 
@@ -39,6 +40,8 @@ const ACTS = [
 ] as const;
 
 const BUSY = new Set(["queued", "selecting", "export_queued", "exporting", "lyria_queued", "lyria_generating"]);
+const SAVE_BUSY = new Set(["queued", "working"]);
+const AUDIO_NOTE = "원본 음원, 다시 압축하지 않음";
 
 export default function HomePage() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
@@ -64,12 +67,15 @@ export default function HomePage() {
   const [mismatch, setMismatch] = useState("blur");
   const [mediaRoot, setMediaRoot] = useState("");
   const [job, setJob] = useState<StudioJob | null>(null);
+  const [saveKind, setSaveKind] = useState<"video" | "audio">("video");
+  const [saveJob, setSaveJob] = useState<YoutubeSaveJob | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const ios = typeof window !== "undefined" ? isIosLike() : false;
 
   const cards = job?.scan?.cards || [];
   const bgm = job?.scan?.bgm || [];
   const running = Boolean(job && BUSY.has(job.status));
+  const saving = Boolean(saveJob && SAVE_BUSY.has(saveJob.status));
   const nasOk = Boolean(status?.nas.writable);
   const chosenLength = customLength.trim() || length;
 
@@ -125,6 +131,24 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    api<{ job: YoutubeSaveJob | null }>("/api/youtube/save/latest")
+      .then((data) => {
+        if (data.job) setSaveJob(data.job);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!saveJob?.id || !SAVE_BUSY.has(saveJob.status)) return;
+    const timer = setInterval(() => {
+      api<YoutubeSaveJob>(`/api/youtube/save/${saveJob.id}`)
+        .then(setSaveJob)
+        .catch(() => undefined);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [saveJob?.id, saveJob?.status]);
+
+  useEffect(() => {
     if (!job?.id) return;
     const source = new EventSource(apiUrl(`/api/studio/jobs/${job.id}/events`));
     source.onmessage = (event) => {
@@ -152,6 +176,37 @@ export default function HomePage() {
   }, [job?.id, job?.status]);
 
   const visibleCards = useMemo(() => cards.filter((card) => !card.excluded), [cards]);
+
+  async function startYoutubeSave() {
+    setError("");
+    if (!extractYoutubeUrls(youtubeText).length) {
+      setError("유튜브 주소를 넣어 주세요.");
+      return;
+    }
+    try {
+      const data = await api<{ job: YoutubeSaveJob }>("/api/youtube/save", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: saveKind,
+          youtube_text: youtubeText,
+          urls: extractYoutubeUrls(youtubeText),
+        }),
+      });
+      setSaveJob(data.job);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "유튜브 저장을 시작하지 못했습니다.");
+    }
+  }
+
+  async function cancelYoutubeSave() {
+    if (!saveJob?.id) return;
+    try {
+      const data = await api<{ job: YoutubeSaveJob }>(`/api/youtube/save/${saveJob.id}/cancel`, { method: "POST" });
+      setSaveJob(data.job);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "유튜브 저장을 멈추지 못했습니다.");
+    }
+  }
 
   async function startSelect() {
     setError("");
@@ -351,7 +406,47 @@ export default function HomePage() {
                 </button>
               </div>
               {sourceKind === "youtube" ? (
-                <textarea className="min-h-24 w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" placeholder="유튜브 영상 또는 재생목록 주소" value={youtubeText} onChange={(e) => setYoutubeText(e.target.value)} />
+                <>
+                  <textarea className="min-h-24 w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" placeholder="유튜브 영상 또는 재생목록 주소" value={youtubeText} onChange={(e) => setYoutubeText(e.target.value)} />
+                  <div className="space-y-2 rounded-xl border border-[var(--line)] p-3">
+                    <p className="text-sm">유튜브에서 NAS로 저장</p>
+                    <div className="flex flex-wrap gap-2 text-sm">
+                      <button type="button" className={`rounded-lg px-3 py-1 ${saveKind === "video" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => setSaveKind("video")}>
+                        영상 최고화질
+                      </button>
+                      <button type="button" className={`rounded-lg px-3 py-1 ${saveKind === "audio" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => setSaveKind("audio")}>
+                        음원만
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      {saveKind === "audio"
+                        ? `${AUDIO_NOTE}. 유튜브 원본은 보통 opus 또는 m4a이며, 무손실 WAV가 아닙니다.`
+                        : "받을 수 있는 가장 좋은 화질로 저장합니다. 재생목록이면 항목마다 따로 저장합니다."}
+                    </p>
+                    {saving ? (
+                      <button type="button" className="w-full rounded-xl bg-[var(--danger)] px-4 py-3 text-sm font-semibold text-white" onClick={cancelYoutubeSave}>
+                        저장 중단
+                      </button>
+                    ) : (
+                      <button type="button" className="w-full rounded-xl border border-[var(--accent)] px-4 py-3 text-sm font-semibold text-[var(--accent)]" onClick={startYoutubeSave}>
+                        유튜브에서 받아서 NAS에 저장
+                      </button>
+                    )}
+                    {saveJob?.message ? <p className="text-sm text-slate-300">{saveJob.message}</p> : null}
+                    {saveJob?.status === "done" && saveJob.result?.folder ? (
+                      <div className="space-y-1 text-xs text-slate-300">
+                        <p>폴더: {saveJob.result.mac_folder || saveJob.result.folder}</p>
+                        {(saveJob.result.files || []).map((file) => (
+                          <p key={file.path}>
+                            {file.name || file.path.split("/").pop()}
+                            {file.ext ? ` · ${file.ext}` : ""}
+                            {file.note ? ` · ${file.note}` : ""}
+                          </p>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </>
               ) : (
                 <select className="w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" value={nasFolder} onChange={(e) => setNasFolder(e.target.value)}>
                   {folders.map((folder) => (

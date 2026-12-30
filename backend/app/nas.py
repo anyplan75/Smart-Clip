@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -15,6 +18,17 @@ from .nas_path import FOLDER_RULE, entered_nas_path, resolve_nas_path
 
 
 def nas_status() -> dict:
+    global _status_cache, _status_cache_at
+    now = time.time()
+    if _status_cache is not None and now - _status_cache_at < 8:
+        return dict(_status_cache)
+    status = _nas_status_uncached()
+    _status_cache = dict(status)
+    _status_cache_at = now
+    return status
+
+
+def _nas_status_uncached() -> dict:
     entered = entered_nas_path()
     resolved = resolve_nas_path(entered)
     path = resolved.get("resolved") or ""
@@ -51,7 +65,7 @@ def nas_status() -> dict:
         base["error"] = "NAS 폴더에 연결하지 못했습니다. 맥에서 NAS가 연결됐는지, Tailscale로 NAS에 닿는지 확인해 주세요."
         return base
     try:
-        _probe_writable(folder)
+        _probe_writable_timed(folder)
         usage = shutil.disk_usage(folder)
         base.update(
             {
@@ -68,6 +82,45 @@ def nas_status() -> dict:
         base["connected"] = folder.exists()
         base["error"] = "NAS 폴더에 글을 쓸 수 없습니다. 권한과 연결 상태를 확인해 주세요."
         return base
+
+
+NAS_PROBE_TIMEOUT_SEC = 6
+_probe_lock = threading.Lock()
+_probe_proc: subprocess.Popen | None = None
+_status_cache: dict | None = None
+_status_cache_at = 0.0
+
+
+def _probe_writable_timed(folder: Path) -> None:
+    """SMB가 쓰기를 붙잡고 있어도 서버 전체가 멈추지 않게, 확인을 따로 돌리고 시간을 제한합니다."""
+    global _probe_proc
+    with _probe_lock:
+        if _probe_proc is not None and _probe_proc.poll() is None:
+            raise OSError("NAS 폴더 쓰기가 응답하지 않습니다. 맥에서 video 공유를 다시 연결해 주세요.")
+        script = (
+            "from pathlib import Path\n"
+            "from app.nas import _probe_writable\n"
+            f"_probe_writable(Path({str(folder)!r}))\n"
+        )
+        _probe_proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        )
+        proc = _probe_proc
+    try:
+        proc.wait(timeout=NAS_PROBE_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        raise OSError("NAS 폴더 쓰기가 응답하지 않습니다. 맥에서 video 공유를 다시 연결해 주세요.") from exc
+    if proc.returncode != 0:
+        raise OSError("NAS 폴더에 글을 쓸 수 없습니다. 권한과 연결 상태를 확인해 주세요.")
 
 
 def _probe_writable(folder: Path) -> None:

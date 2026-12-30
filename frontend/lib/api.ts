@@ -227,6 +227,22 @@ export type StudioJob = {
   };
 };
 
+export type YoutubeSaveJob = {
+  id: string;
+  status: string;
+  kind: "video" | "audio" | string;
+  message: string | null;
+  output_dir: string | null;
+  percent?: number;
+  progress?: { percent: number; message: string; stage: string } | null;
+  result?: {
+    folder: string;
+    mac_folder: string;
+    audio_note?: string | null;
+    files: { title?: string; path: string; mac_path: string; name?: string; ext?: string; note?: string; exists: boolean }[];
+  };
+};
+
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
 
 export function jobStatusLabel(status: string): string {

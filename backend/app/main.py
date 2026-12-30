@@ -47,6 +47,7 @@ from .api_keys import key_status, save_keys
 from .audio_bgm import free_path, list_nas_bgm
 from .studio_presets import PRESETS
 from .studio_worker import cancel_studio_job, queue_export, queue_lyria, start_studio_worker, studio_result_view, update_board
+from .youtube_save import cancel_save, queue_save, save_view, start_youtube_save_worker
 
 app = FastAPI(title="Smart-Clip", version="0.1.0")
 app.add_middleware(
@@ -73,6 +74,7 @@ def on_startup() -> None:
     start_worker()
     start_stage2_worker()
     start_studio_worker()
+    start_youtube_save_worker()
 
 
 class ParseBody(BaseModel):
@@ -454,6 +456,42 @@ def get_youtube_cookies() -> dict:
 def set_youtube_cookies(body: YoutubeCookieBody) -> dict:
     try:
         return save_cookie_settings(body.mode, body.file_path, body.browser)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class YoutubeSaveBody(BaseModel):
+    kind: str = "video"
+    youtube_text: str = ""
+    urls: list[str] = Field(default_factory=list)
+
+
+@app.post("/api/youtube/save")
+def youtube_save_start(body: YoutubeSaveBody) -> dict:
+    urls = body.urls or extract_youtube_urls(body.youtube_text)
+    try:
+        return {"job": save_view(queue_save(body.kind, urls))}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/youtube/save/latest")
+def youtube_save_latest() -> dict:
+    return {"job": save_view(db.latest_youtube_save())}
+
+
+@app.get("/api/youtube/save/{job_id}")
+def youtube_save_detail(job_id: str) -> dict:
+    snap = save_view(db.youtube_save_snapshot(job_id))
+    if not snap:
+        raise HTTPException(status_code=404, detail="유튜브 저장 작업을 찾지 못했습니다.")
+    return snap
+
+
+@app.post("/api/youtube/save/{job_id}/cancel")
+def youtube_save_cancel(job_id: str) -> dict:
+    try:
+        return {"job": cancel_save(job_id)}
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -377,6 +377,51 @@ def download_temp_preview(url: str, dest: Path) -> Path:
     return found
 
 
+def download_best_video(url: str, dest_stem: Path) -> Path:
+    """영상 전체를 받을 수 있는 가장 좋은 화질로 받습니다. 다시 인코딩하지 않고, 필요하면 mp4로만 합칩니다."""
+    dest_stem.parent.mkdir(parents=True, exist_ok=True)
+    opts = ydl_base_opts()
+    opts.update(
+        {
+            "format": "bv*+ba/b",
+            "outtmpl": str(dest_stem) + ".%(ext)s",
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+        }
+    )
+    try:
+        with YoutubeDL(opts) as ydl:
+            ydl.download([url])
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(korean_download_error(str(exc))) from exc
+    found = _find_media(dest_stem.with_suffix(".mp4"))
+    if not found:
+        raise RuntimeError("최고화질 영상을 받지 못했습니다.")
+    return found
+
+
+def download_original_audio(url: str, dest_stem: Path) -> Path:
+    """유튜브가 올린 가장 좋은 음원 스트림을 그대로 받습니다. wav 등으로 다시 압축하지 않습니다."""
+    dest_stem.parent.mkdir(parents=True, exist_ok=True)
+    opts = ydl_base_opts()
+    opts.update(
+        {
+            "format": "bestaudio/best",
+            "outtmpl": str(dest_stem) + ".%(ext)s",
+            "noplaylist": True,
+        }
+    )
+    try:
+        with YoutubeDL(opts) as ydl:
+            ydl.download([url])
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(korean_download_error(str(exc))) from exc
+    found = _find_media(dest_stem)
+    if not found:
+        raise RuntimeError("원본 음원을 받지 못했습니다.")
+    return found
+
+
 def download_audio(url: str, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     opts = ydl_base_opts()
@@ -453,7 +498,7 @@ def _find_media(dest: Path) -> Path | None:
     if dest.exists():
         return dest
     stem = dest.with_suffix("")
-    for ext in (".mp4", ".mkv", ".webm", ".m4a", ".wav"):
+    for ext in (".mp4", ".mkv", ".webm", ".m4a", ".opus", ".ogg", ".wav"):
         candidate = Path(str(stem) + ext)
         if candidate.exists():
             return candidate

@@ -26,6 +26,7 @@ BLUEPRINTS = '"[Smart-Clip]_style_blueprints"'
 PROJECTS = '"[Smart-Clip]_projects"'
 BGM = '"[Smart-Clip]_bgm_candidates"'
 STUDIO = '"[Smart-Clip]_studio_jobs"'
+YOUTUBE_SAVES = '"[Smart-Clip]_youtube_saves"'
 
 
 def _now() -> str:
@@ -158,6 +159,17 @@ def init_db() -> None:
                     output_dir TEXT,
                     settings_json TEXT NOT NULL,
                     scan_json TEXT,
+                    message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {YOUTUBE_SAVES} (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    urls_json TEXT NOT NULL,
+                    output_dir TEXT,
+                    result_json TEXT,
                     message TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -913,6 +925,87 @@ def studio_snapshot(job_id: str) -> dict[str, Any] | None:
 def latest_studio_job() -> dict[str, Any] | None:
     jobs = list_studio_jobs(1)
     return studio_snapshot(jobs[0]["id"]) if jobs else None
+
+
+def create_youtube_save(kind: str, urls: list[str]) -> str:
+    job_id = str(uuid.uuid4())
+    now = _now()
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"""INSERT INTO {YOUTUBE_SAVES}
+                    (id, status, kind, urls_json, output_dir, result_json, message, created_at, updated_at)
+                    VALUES (?, 'queued', ?, ?, NULL, '{{}}', '유튜브 저장 대기열에 넣었습니다.', ?, ?)""",
+                (job_id, kind, json.dumps(urls, ensure_ascii=False), now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    add_progress(job_id, None, "queued", 0, "유튜브 저장 대기열에 넣었습니다.")
+    return job_id
+
+
+def update_youtube_save(job_id: str, **fields: Any) -> None:
+    if not fields:
+        return
+    fields["updated_at"] = _now()
+    keys = ", ".join(f"{k}=?" for k in fields)
+    values = list(fields.values()) + [job_id]
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {YOUTUBE_SAVES} SET {keys} WHERE id=?", values)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_youtube_save(job_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            row = conn.execute(f"SELECT * FROM {YOUTUBE_SAVES} WHERE id=?", (job_id,)).fetchone()
+            return _row(row)
+        finally:
+            conn.close()
+
+
+def list_youtube_saves(limit: int = 20) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(f"SELECT * FROM {YOUTUBE_SAVES} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def youtube_save_snapshot(job_id: str) -> dict[str, Any] | None:
+    job = get_youtube_save(job_id)
+    if not job:
+        return None
+    job["urls"] = json.loads(job.pop("urls_json") or "[]")
+    job["result"] = json.loads(job.pop("result_json") or "{}")
+    job["errors"] = list_errors(job_id)
+    job["progress"] = latest_progress(job_id)
+    job["percent"] = int((job.get("progress") or {}).get("percent") or 0)
+    return job
+
+
+def latest_youtube_save() -> dict[str, Any] | None:
+    jobs = list_youtube_saves(1)
+    return youtube_save_snapshot(jobs[0]["id"]) if jobs else None
+
+
+def mark_interrupted_youtube_saves(message: str) -> int:
+    stuck = [j for j in list_youtube_saves(50) if j["status"] in {"queued", "working"}]
+    count = 0
+    for job in stuck:
+        update_youtube_save(job["id"], status="failed", message=message)
+        add_error(message, job["id"])
+        count += 1
+    return count
 
 
 def mark_interrupted_studio_jobs(message: str) -> int:
