@@ -1,14 +1,14 @@
 #!/bin/zsh
 # Copyright (c) 2026 Smart-Clip. All Rights Reserved.
-# 로그인 뒤 백엔드 8000을 켭니다. 이미 켜져 있으면 끄지 않습니다.
+# 로그인 뒤 백엔드 43100을 켭니다. 이미 켜져 있으면 끄지 않습니다.
 set -euo pipefail
 
 ROOT="/Users/anyplan/Dev/Smart-Clip"
 BACKEND="$ROOT/backend"
 UVICORN="$BACKEND/.venv/bin/uvicorn"
 
-if /usr/sbin/lsof -nP -iTCP:8000 -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "백엔드 8000이 이미 켜져 있습니다."
+if /usr/sbin/lsof -nP -iTCP:43100 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "백엔드 43100이 이미 켜져 있습니다."
   exit 0
 fi
 
@@ -20,4 +20,4 @@ fi
 cd "$BACKEND"
 export PYTHONPATH=.
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-exec "$UVICORN" app.main:app --host 0.0.0.0 --port 8000
+exec "$UVICORN" app.main:app --host 0.0.0.0 --port 43100

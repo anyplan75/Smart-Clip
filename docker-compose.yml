@@ -11,18 +11,18 @@ services:
       - ./data:/data
       - ${NAS_HOST_PATH:-./nas-output}:/nas
     ports:
-      - "8000:8000"
+      - "43100:43100"
     restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
       args:
-        BACKEND_URL: http://backend:8000
+        BACKEND_URL: http://backend:43100
     environment:
-      BACKEND_URL: http://backend:8000
+      BACKEND_URL: http://backend:43100
     ports:
-      - "3000:3000"
+      - "43130:43130"
     depends_on:
       - backend
     restart: unless-stopped

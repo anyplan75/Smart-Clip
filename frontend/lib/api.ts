@@ -297,8 +297,8 @@ export function isNativeApp(): boolean {
   if (cap?.isNativePlatform?.()) return true;
   const protocol = window.location.protocol;
   if (protocol === "capacitor:" || protocol === "ionic:") return true;
-  // 웹은 3000번에서 /api 중계를 쓰고, 앱 안의 화면은 서버 주소가 필요합니다.
-  return window.location.port !== "3000";
+  // 웹은 43130번에서 /api 중계를 쓰고, 앱 안의 화면은 서버 주소가 필요합니다.
+  return window.location.port !== "43130";
 }
 
 /** 아이폰·아이패드에서는 끌어다 놓기를 쓰지 않습니다. */
@@ -334,7 +334,7 @@ export function normalizeServerUrl(raw: string): string {
   if (!/^https?:\/\//i.test(text)) text = `http://${text}`;
   try {
     const url = new URL(text);
-    if (!url.port) url.port = "8000";
+    if (!url.port) url.port = "43100";
     return url.origin;
   } catch {
     return "";

@@ -28,7 +28,7 @@ export function ServerSettings({ onSaved }: Props) {
     <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
       <h2 className="mb-2 text-lg font-semibold">
         서버 주소
-        <HelpTip text="아이폰·아이패드는 맥의 127.0.0.1에 연결할 수 없습니다. Tailscale 이름이나 100.x 주소를 넣으세요. 포트 번호를 빼면 8000을 씁니다." />
+        <HelpTip text="아이폰·아이패드는 맥의 127.0.0.1에 연결할 수 없습니다. Tailscale 이름이나 100.x 주소를 넣으세요. 포트 번호를 빼면 43100을 씁니다." />
       </h2>
       <div className="flex flex-col gap-2 sm:flex-row">
         <input
