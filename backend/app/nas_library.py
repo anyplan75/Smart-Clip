@@ -10,7 +10,7 @@ import unicodedata
 from pathlib import Path
 
 from .config import settings
-from .nas import require_nas
+from .nas import require_nas, require_readable_nas
 from .nas_path import current_resolved_path
 from .style_card import style_card_sections
 
@@ -202,21 +202,34 @@ def scan_folder(folder: Path, include_clips: bool = False) -> dict:
     }
 
 
+def _quick_counts(folder: Path) -> tuple[int, int, str]:
+    """폴더 이름 옆에 보여 줄 영상·사진 개수만 셉니다."""
+    try:
+        scan = scan_folder(folder)
+        return int(scan["video_count"]), int(scan["photo_count"]), str(scan["kind"])
+    except Exception:  # noqa: BLE001
+        return 0, 0, "empty"
+
+
 def list_nas_folders() -> dict:
-    root = require_nas()
+    root = require_readable_nas()
     folders = []
-    # 기본 폴더(Smart Clip) 바로 아래는 프로젝트 폴더만 보여 줍니다.
-    for item in sorted(root.iterdir()):
+    # NAS_OUTPUT_PATH(Smart Clip) 바로 아래 실제 폴더를 보여 줍니다.
+    try:
+        items = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        raise RuntimeError("NAS 폴더 목록을 읽지 못했습니다. 연결을 확인해 주세요.") from exc
+    for item in items:
         if not item.is_dir() or item.name.startswith(".") or item.name in SKIP_DIRS:
             continue
-        scan = scan_folder(item)
+        video_count, photo_count, kind = _quick_counts(item)
         folders.append(
             {
                 "name": item.name,
                 "path": str(item),
-                "video_count": scan["video_count"],
-                "photo_count": scan["photo_count"],
-                "kind": scan["kind"],
+                "video_count": video_count,
+                "photo_count": photo_count,
+                "kind": kind,
             }
         )
     return {"root": str(root), "folders": folders}

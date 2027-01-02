@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -21,7 +21,6 @@ from .keys import gemini_ready
 from .nas import nas_status, system_status
 from .edit_steps import overall_percent
 from .nas_library import (
-    list_nas_folders,
     load_media_roots,
     media_root_label,
     normalize_media_root,
@@ -48,6 +47,7 @@ from .audio_bgm import free_path, list_nas_bgm
 from .studio_presets import PRESETS
 from .studio_worker import cancel_studio_job, queue_export, queue_lyria, start_studio_worker, studio_result_view, update_board
 from .youtube_save import cancel_save, queue_save, save_view, start_youtube_save_worker
+from .media_preview import make_thumbnail_timed, media_kind, resolve_allowed_media
 
 app = FastAPI(title="Smart-Clip", version="0.1.0")
 app.add_middleware(
@@ -507,10 +507,37 @@ def set_nas_path(body: NasPathBody) -> dict:
 
 @app.get("/api/nas/folders")
 def nas_folders() -> dict:
+    import json
+    import os
+    import subprocess
+    import sys
+
+    script = (
+        "import json\n"
+        "from app.nas_library import list_nas_folders\n"
+        "print(json.dumps(list_nas_folders(), ensure_ascii=False))\n"
+    )
     try:
-        return list_nas_folders()
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=400, detail="NAS 폴더 목록을 읽는 데 시간이 너무 걸립니다. 연결을 확인해 주세요.") from exc
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        last = err[-1] if err else "NAS 폴더 목록을 읽지 못했습니다."
+        if "RuntimeError:" in last:
+            last = last.split("RuntimeError:", 1)[-1].strip()
+        raise HTTPException(status_code=400, detail=last or "NAS 폴더 목록을 읽지 못했습니다.")
+    try:
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="NAS 폴더 목록을 읽지 못했습니다.") from exc
 
 
 @app.post("/api/nas/scan")
@@ -736,6 +763,27 @@ def choose_bgm(job_id: str, bgm_id: str) -> dict:
     return {"job": _edit_view(db.edit_snapshot(job_id))}
 
 
+@app.get("/api/media/thumbnail")
+def media_thumbnail(path: str = Query(""), start: float | None = Query(None)):
+    try:
+        dest = make_thumbnail_timed(path, start)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return FileResponse(dest, media_type="image/jpeg")
+
+
+@app.get("/api/media/file")
+def media_file(path: str = Query("")):
+    try:
+        src = resolve_allowed_media(path)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    kind = media_kind(src)
+    if kind not in {"photo", "video", "audio"}:
+        raise HTTPException(status_code=400, detail="사진·영상·소리 파일만 열 수 있습니다.")
+    return FileResponse(src)
+
+
 @app.get("/api/thumbs/{name}")
 def thumb(name: str):
     safe = Path(name).name
@@ -765,10 +813,38 @@ def studio_presets() -> dict:
 
 @app.get("/api/studio/bgm")
 def studio_bgm() -> dict:
+    import subprocess
+    import sys
+
+    script = (
+        "import json\n"
+        "from app.audio_bgm import list_nas_bgm\n"
+        "print(json.dumps(list_nas_bgm(), ensure_ascii=False))\n"
+    )
     try:
-        return {"tracks": list_nas_bgm()}
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env={**__import__("os").environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        )
+    except subprocess.TimeoutExpired:
+        return {"tracks": [], "error": "배경음악 목록을 읽는 데 시간이 너무 걸립니다."}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        last = err[-1] if err else "배경음악 목록을 읽지 못했습니다."
+        if "RuntimeError:" in last:
+            last = last.split("RuntimeError:", 1)[-1].strip()
+        return {"tracks": [], "error": last}
+    try:
+        tracks = json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001
+        tracks = []
+    if isinstance(tracks, dict):
+        tracks = tracks.get("tracks") or []
+    return {"tracks": tracks}
 
 
 @app.post("/api/studio/jobs")

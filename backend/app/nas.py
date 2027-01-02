@@ -154,6 +154,15 @@ def require_nas() -> Path:
     return Path(status["path"])
 
 
+def require_readable_nas() -> Path:
+    """폴더 목록처럼 읽기만 할 때는 쓰기 확인이 실패해도 연결된 NAS를 씁니다."""
+    status = nas_status()
+    path = status.get("path")
+    if status.get("connected") and path:
+        return Path(path)
+    raise RuntimeError(status.get("error") or "NAS에 연결하지 못했습니다.")
+
+
 def system_status() -> dict:
     nas = nas_status()
     gemini = gemini_ready()

@@ -15,17 +15,57 @@ from .keys import gemini_ready
 AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aac", ".flac"}
 
 
+def _bgm_folders() -> list[Path]:
+    folders: list[Path] = []
+    if settings.nas_bgm_path:
+        folders.append(Path(settings.nas_bgm_path))
+    try:
+        from .nas_path import current_resolved_path
+
+        resolved = current_resolved_path()
+    except Exception:  # noqa: BLE001
+        resolved = None
+    if resolved:
+        folders.extend([resolved / "BGM", resolved / "배경음악", resolved.parent / "BGM"])
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for folder in folders:
+        key = str(folder)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(folder)
+    return unique
+
+
 def list_nas_bgm() -> list[dict]:
-    folder = settings.nas_bgm_path
-    if not folder:
-        return []
-    root = Path(folder)
-    if not root.exists():
-        raise RuntimeError("배경음악 폴더(NAS_BGM_PATH)에 연결하지 못했습니다. Tailscale과 경로를 확인해 주세요.")
     items = []
-    for path in sorted(root.iterdir()):
-        if path.is_file() and path.suffix.lower() in AUDIO_EXT:
-            items.append({"path": str(path), "title": path.stem})
+    seen: set[str] = set()
+    found_folder = False
+    missing_configured = False
+    for root in _bgm_folders():
+        try:
+            exists = root.exists() and root.is_dir()
+        except OSError:
+            exists = False
+        if not exists:
+            if settings.nas_bgm_path and str(root) == str(Path(settings.nas_bgm_path)):
+                missing_configured = True
+            continue
+        found_folder = True
+        try:
+            children = sorted(root.iterdir())
+        except OSError:
+            continue
+        for path in children:
+            if path.is_file() and path.suffix.lower() in AUDIO_EXT:
+                key = str(path)
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append({"path": str(path), "title": path.stem})
+    if not items and missing_configured and not found_folder:
+        raise RuntimeError("배경음악 폴더(NAS_BGM_PATH)에 연결하지 못했습니다. Tailscale과 경로를 확인해 주세요.")
     return items
 
 

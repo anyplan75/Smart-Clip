@@ -188,18 +188,25 @@ export type StudioCard = {
   kind: string;
   source_type?: string;
   title: string;
+  scene_title?: string;
+  filename?: string;
   shot?: string;
+  shot_label?: string;
   place?: string;
   color?: string;
   emotion?: string;
+  energy?: number | null;
   reason?: string;
   duration?: number;
+  start?: number;
+  path?: string;
   act?: string;
   act_label?: string;
   excluded?: boolean;
   motion?: string;
   thumb_name?: string | null;
   captions?: string;
+  url?: string;
 };
 
 export type StudioJob = {
@@ -219,6 +226,14 @@ export type StudioJob = {
   errors: { message: string }[];
   progress: { percent: number; message: string; stage: string } | null;
   percent?: number;
+  summary?: {
+    clip_count: number;
+    total_duration: number;
+    ratio: string;
+    resolution: string;
+    bgm_title: string;
+    fcpxml: string;
+  };
   result?: {
     folder: string;
     mac_folder: string;

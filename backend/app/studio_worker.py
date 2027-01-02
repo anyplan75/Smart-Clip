@@ -20,6 +20,7 @@ from .filenames import default_folder_name, unique_project_dir
 from .nas import require_nas
 from .nas_library import media_root_label, normalize_media_root, remember_media_root, resolve_source_folder, to_mac_path
 from .photo_motion import make_photo_clip
+from .media_preview import enrich_card
 from .studio_audio import apply_music_envelope
 from .studio_board import active_cards, place_four_acts, reorder_cards
 from .studio_meta import apply_metadata
@@ -560,11 +561,28 @@ def cancel_studio_job(job_id: str) -> dict:
 def studio_result_view(snap: dict | None) -> dict | None:
     if not snap:
         return snap
+    scan = snap.get("scan") or {}
+    cards = [enrich_card(card) for card in (scan.get("cards") or [])]
+    scan["cards"] = cards
+    snap["scan"] = scan
+    active = active_cards(cards)
+    settings = snap.get("settings") or {}
+    ratio = str(settings.get("ratio") or "16:9")
+    chosen = next((track for track in (scan.get("bgm") or []) if track.get("selected")), None)
     out = snap.get("output_dir")
+    made = scan.get("result_files") or {}
+    timeline = Path(made.get("timeline") or "")
+    xml_mac = to_mac_path(str(timeline)) if timeline and str(timeline) != "." else ""
+    snap["summary"] = {
+        "clip_count": len(active),
+        "total_duration": round(sum(float(card.get("duration") or 0) for card in active), 1),
+        "ratio": ratio,
+        "resolution": "1080x1920" if ratio == "9:16" else "1920x1080",
+        "bgm_title": (chosen or {}).get("title") or "",
+        "fcpxml": xml_mac,
+    }
     if snap.get("status") == "done" and out:
         folder = Path(out)
-        made = (snap.get("scan") or {}).get("result_files") or {}
-        timeline = Path(made.get("timeline") or "")
         snap["result"] = {
             "folder": str(folder),
             "mac_folder": to_mac_path(str(folder)),
@@ -573,10 +591,12 @@ def studio_result_view(snap: dict | None) -> dict | None:
                 {
                     "label": "Final Cut Pro 타임라인",
                     "path": str(timeline),
-                    "mac_path": to_mac_path(str(timeline)) if timeline else "",
+                    "mac_path": xml_mac,
                     "name": timeline.name,
-                    "exists": timeline.exists() if timeline else False,
+                    "exists": bool(timeline and str(timeline) not in {"", "."}),
                 }
             ],
         }
+        if xml_mac:
+            snap["summary"]["fcpxml"] = xml_mac
     return snap

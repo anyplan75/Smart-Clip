@@ -40,3 +40,22 @@ select {
   border: 1px solid var(--line);
   border-radius: 14px;
 }
+
+.seg {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.seg button {
+  flex: 1;
+  padding: 0.4rem 0.7rem;
+  font-size: 0.875rem;
+  color: #cbd5e1;
+}
+
+.seg button.on {
+  background: var(--accent);
+  color: #000;
+}

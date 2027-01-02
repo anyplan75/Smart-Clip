@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { BgmPlayer, BgmTrack } from "@/components/BgmPlayer";
 import { NativeBridge } from "@/components/NativeBridge";
 import { SettingsModal } from "@/components/SettingsModal";
 import {
@@ -13,6 +14,7 @@ import {
   isIosLike,
   isNativeApp,
   NasFolder,
+  StudioCard,
   StudioJob,
   SystemStatus,
   YoutubeSaveJob,
@@ -43,6 +45,28 @@ const BUSY = new Set(["queued", "selecting", "export_queued", "exporting", "lyri
 const SAVE_BUSY = new Set(["queued", "working"]);
 const AUDIO_NOTE = "원본 음원, 다시 압축하지 않음";
 
+function shotText(card: StudioCard) {
+  return card.shot_label || "";
+}
+
+function cardTitle(card: StudioCard) {
+  return card.scene_title || card.title || "고른 장면";
+}
+
+function thumbSrc(card: StudioCard) {
+  if (card.path) {
+    const start = card.start != null ? `&start=${encodeURIComponent(String(card.start))}` : "";
+    return apiUrl(`/api/media/thumbnail?path=${encodeURIComponent(card.path)}${start}`);
+  }
+  if (card.thumb_name) return apiUrl(`/api/thumbs/${card.thumb_name}`);
+  return "";
+}
+
+function fileSrc(card: StudioCard) {
+  if (card.path) return apiUrl(`/api/media/file?path=${encodeURIComponent(card.path)}`);
+  return thumbSrc(card);
+}
+
 export default function HomePage() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [stage, setStage] = useState<1 | 2 | 3>(1);
@@ -53,8 +77,11 @@ export default function HomePage() {
   const [youtubeText, setYoutubeText] = useState("");
   const [nasFolder, setNasFolder] = useState("");
   const [folders, setFolders] = useState<NasFolder[]>([]);
+  const [folderError, setFolderError] = useState("");
   const [referenceUrl, setReferenceUrl] = useState("");
   const [referencePath, setReferencePath] = useState("");
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
   const [desktopDrop, setDesktopDrop] = useState(false);
   const [refDragging, setRefDragging] = useState(false);
   const [intent, setIntent] = useState("");
@@ -67,13 +94,18 @@ export default function HomePage() {
   const [mismatch, setMismatch] = useState("blur");
   const [mediaRoot, setMediaRoot] = useState("");
   const [job, setJob] = useState<StudioJob | null>(null);
+  const [nasBgm, setNasBgm] = useState<BgmTrack[]>([]);
   const [saveKind, setSaveKind] = useState<"video" | "audio">("video");
   const [saveJob, setSaveJob] = useState<YoutubeSaveJob | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<StudioCard | null>(null);
   const ios = typeof window !== "undefined" ? isIosLike() : false;
 
   const cards = job?.scan?.cards || [];
-  const bgm = job?.scan?.bgm || [];
+  const jobBgm = job?.scan?.bgm || [];
+  const bgm: BgmTrack[] = jobBgm.length
+    ? jobBgm
+    : nasBgm.map((track, index) => ({ ...track, id: track.id || `nas-${index}`, selected: 0 }));
   const running = Boolean(job && BUSY.has(job.status));
   const saving = Boolean(saveJob && SAVE_BUSY.has(saveJob.status));
   const nasOk = Boolean(status?.nas.writable);
@@ -105,10 +137,22 @@ export default function HomePage() {
         const folderData = await api<{ folders: NasFolder[] }>("/api/nas/folders");
         if (!cancelled) {
           setFolders(folderData.folders || []);
+          setFolderError("");
           if (!nasFolder && folderData.folders[0]) setNasFolder(folderData.folders[0].path);
         }
+      } catch (err) {
+        if (!cancelled) {
+          setFolders([]);
+          setFolderError(err instanceof Error ? err.message : "NAS 폴더 목록을 읽지 못했습니다.");
+        }
+      }
+      try {
+        const bgmData = await api<{ tracks: { path: string; title: string }[] }>("/api/studio/bgm");
+        if (!cancelled) {
+          setNasBgm((bgmData.tracks || []).map((track, index) => ({ id: `nas-${index}`, path: track.path, title: track.title, selected: 0 })));
+        }
       } catch {
-        /* NAS 폴더는 연결된 뒤 다시 불러옵니다. */
+        if (!cancelled) setNasBgm([]);
       }
     }
     load();
@@ -176,6 +220,21 @@ export default function HomePage() {
   }, [job?.id, job?.status]);
 
   const visibleCards = useMemo(() => cards.filter((card) => !card.excluded), [cards]);
+
+  async function pasteYoutube() {
+    setError("");
+    try {
+      const text = await navigator.clipboard.readText();
+      const found = extractYoutubeUrls(text);
+      if (!found.length) {
+        setError(NO_YOUTUBE_ERROR);
+        return;
+      }
+      setYoutubeText(found[0]);
+    } catch {
+      setError("붙여넣기를 하지 못했습니다. 주소 칸에 직접 넣어 주세요.");
+    }
+  }
 
   async function startYoutubeSave() {
     setError("");
@@ -340,6 +399,9 @@ export default function HomePage() {
     window.open(`file://${path}`);
   }
 
+  const summary = job?.summary;
+  const fcpxmlPath = summary?.fcpxml || job?.result?.files?.[0]?.mac_path || "";
+
   return (
     <div className="flex h-dvh flex-col bg-[var(--background)]">
       <NativeBridge
@@ -350,7 +412,7 @@ export default function HomePage() {
             return;
           }
           setError("");
-          setYoutubeText(found.join("\n"));
+          setYoutubeText(found[0]);
           setSourceKind("youtube");
         }}
       />
@@ -397,108 +459,74 @@ export default function HomePage() {
           <section className="mx-auto flex max-w-3xl flex-col gap-3">
             <div className="studio-card space-y-3 p-4">
               <h1 className="text-lg font-semibold">브리핑</h1>
-              <div className="flex gap-2 text-sm">
-                <button type="button" className={`rounded-lg px-3 py-1 ${sourceKind === "youtube" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => setSourceKind("youtube")}>
+              <div className="seg">
+                <button type="button" className={sourceKind === "youtube" ? "on" : ""} onClick={() => setSourceKind("youtube")}>
                   유튜브
                 </button>
-                <button type="button" className={`rounded-lg px-3 py-1 ${sourceKind === "nas" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => setSourceKind("nas")}>
+                <button type="button" className={sourceKind === "nas" ? "on" : ""} onClick={() => setSourceKind("nas")}>
                   NAS 폴더
                 </button>
               </div>
               {sourceKind === "youtube" ? (
                 <>
-                  <textarea className="min-h-24 w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" placeholder="유튜브 영상 또는 재생목록 주소" value={youtubeText} onChange={(e) => setYoutubeText(e.target.value)} />
-                  <div className="space-y-2 rounded-xl border border-[var(--line)] p-3">
-                    <p className="text-sm">유튜브에서 NAS로 저장</p>
-                    <div className="flex flex-wrap gap-2 text-sm">
-                      <button type="button" className={`rounded-lg px-3 py-1 ${saveKind === "video" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => setSaveKind("video")}>
-                        영상 최고화질
-                      </button>
-                      <button type="button" className={`rounded-lg px-3 py-1 ${saveKind === "audio" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => setSaveKind("audio")}>
-                        음원만
-                      </button>
-                    </div>
-                    <p className="text-xs text-slate-400">
-                      {saveKind === "audio"
-                        ? `${AUDIO_NOTE}. 유튜브 원본은 보통 opus 또는 m4a이며, 무손실 WAV가 아닙니다.`
-                        : "받을 수 있는 가장 좋은 화질로 저장합니다. 재생목록이면 항목마다 따로 저장합니다."}
-                    </p>
-                    {saving ? (
-                      <button type="button" className="w-full rounded-xl bg-[var(--danger)] px-4 py-3 text-sm font-semibold text-white" onClick={cancelYoutubeSave}>
-                        저장 중단
-                      </button>
-                    ) : (
-                      <button type="button" className="w-full rounded-xl border border-[var(--accent)] px-4 py-3 text-sm font-semibold text-[var(--accent)]" onClick={startYoutubeSave}>
-                        유튜브에서 받아서 NAS에 저장
-                      </button>
-                    )}
-                    {saveJob?.message ? <p className="text-sm text-slate-300">{saveJob.message}</p> : null}
-                    {saveJob?.status === "done" && saveJob.result?.folder ? (
-                      <div className="space-y-1 text-xs text-slate-300">
-                        <p>폴더: {saveJob.result.mac_folder || saveJob.result.folder}</p>
-                        {(saveJob.result.files || []).map((file) => (
-                          <p key={file.path}>
-                            {file.name || file.path.split("/").pop()}
-                            {file.ext ? ` · ${file.ext}` : ""}
-                            {file.note ? ` · ${file.note}` : ""}
-                          </p>
-                        ))}
-                      </div>
-                    ) : null}
+                  <div className="flex gap-2">
+                    <input
+                      className="min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm"
+                      placeholder="유튜브 주소"
+                      value={youtubeText}
+                      onChange={(e) => setYoutubeText(e.target.value)}
+                    />
+                    <button type="button" className="shrink-0 rounded-xl border border-[var(--line)] px-3 py-2 text-sm" onClick={pasteYoutube}>
+                      붙여넣기
+                    </button>
                   </div>
+                  <button type="button" className="self-start text-sm text-slate-300" onClick={() => setSaveOpen((open) => !open)}>
+                    {saveOpen ? "− 유튜브 저장 접기" : "+ 유튜브에서 NAS에 저장 (선택)"}
+                  </button>
+                  {saveOpen ? (
+                    <div className="space-y-2 rounded-xl border border-[var(--line)] p-3">
+                      <div className="seg">
+                        <button type="button" className={saveKind === "video" ? "on" : ""} onClick={() => setSaveKind("video")}>
+                          영상 최고화질
+                        </button>
+                        <button type="button" className={saveKind === "audio" ? "on" : ""} onClick={() => setSaveKind("audio")}>
+                          음원만
+                        </button>
+                      </div>
+                      {saveKind === "audio" ? <p className="text-xs text-slate-400">{AUDIO_NOTE}</p> : null}
+                      {saving ? (
+                        <button type="button" className="w-full rounded-xl bg-[var(--danger)] px-4 py-3 text-sm font-semibold text-white" onClick={cancelYoutubeSave}>
+                          저장 중단
+                        </button>
+                      ) : (
+                        <button type="button" className="w-full rounded-xl border border-[var(--accent)] px-4 py-3 text-sm font-semibold text-[var(--accent)]" onClick={startYoutubeSave}>
+                          유튜브에서 받아서 NAS에 저장
+                        </button>
+                      )}
+                      {saveJob?.message ? <p className="text-sm text-slate-300">{saveJob.message}</p> : null}
+                      {saveJob?.status === "done" && saveJob.result?.folder ? (
+                        <p className="text-xs text-slate-300">폴더: {saveJob.result.mac_folder || saveJob.result.folder}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </>
               ) : (
-                <select className="w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" value={nasFolder} onChange={(e) => setNasFolder(e.target.value)}>
-                  {folders.map((folder) => (
-                    <option key={folder.path} value={folder.path}>
-                      {folder.name} · 영상 {folder.video_count} · 사진 {folder.photo_count}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <input className="w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" placeholder="레퍼런스 주소 (선택)" value={referenceUrl} onChange={(e) => setReferenceUrl(e.target.value)} />
-              {desktopDrop ? (
-                <div
-                  onDragEnter={(event) => {
-                    event.preventDefault();
-                    setRefDragging(true);
-                  }}
-                  onDragOver={(event) => {
-                    event.preventDefault();
-                    setRefDragging(true);
-                  }}
-                  onDragLeave={() => setRefDragging(false)}
-                  onDrop={async (event) => {
-                    event.preventDefault();
-                    setRefDragging(false);
-                    const file = event.dataTransfer.files?.[0];
-                    if (file) await uploadReference(file);
-                  }}
-                  className={`rounded-xl border border-dashed p-3 text-sm text-slate-300 ${refDragging ? "border-[var(--accent)]" : "border-[var(--line)]"}`}
-                >
-                  레퍼런스 영상 파일(MP4/MOV)을 끌어다 놓으세요.
-                  {referencePath ? <p className="mt-2 text-slate-200">파일: {referencePath.split("/").pop()}</p> : null}
+                <div className="space-y-2">
+                  <select
+                    className="w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm"
+                    value={nasFolder}
+                    onChange={(e) => setNasFolder(e.target.value)}
+                  >
+                    <option value="">{folders.length ? "폴더를 고르세요" : "폴더 목록 없음"}</option>
+                    {folders.map((folder) => (
+                      <option key={folder.path} value={folder.path}>
+                        {folder.name} · 영상 {folder.video_count} · 사진 {folder.photo_count}
+                      </option>
+                    ))}
+                  </select>
+                  {folderError ? <p className="text-xs text-[var(--danger)]">{folderError}</p> : null}
                 </div>
-              ) : (
-                <label className="inline-flex cursor-pointer rounded-xl border border-[var(--line)] px-3 py-2 text-sm">
-                  레퍼런스 영상 파일 고르기
-                  <input
-                    type="file"
-                    accept=".mp4,.mov,video/mp4,video/quicktime"
-                    className="hidden"
-                    onChange={async (event) => {
-                      const file = event.target.files?.[0];
-                      if (file) await uploadReference(file);
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
               )}
-              {referencePath ? (
-                <button type="button" className="self-start text-xs text-slate-400" onClick={() => setReferencePath("")}>
-                  레퍼런스 파일 지우기
-                </button>
-              ) : null}
               <input className="w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" placeholder="한 줄 기획 의도" value={intent} onChange={(e) => setIntent(e.target.value)} />
               <div className="grid gap-2 sm:grid-cols-3">
                 {PRESETS.map((item) => (
@@ -507,21 +535,76 @@ export default function HomePage() {
                   </button>
                 ))}
               </div>
-              <div className="flex flex-wrap gap-2">
-                {LENGTHS.map((item) => (
-                  <button key={item} type="button" onClick={() => { setLength(item); setCustomLength(""); }} className={`rounded-lg px-3 py-1 text-sm ${!customLength && length === item ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`}>
-                    {item}초
-                  </button>
-                ))}
-                <input className="w-24 rounded-lg border border-[var(--line)] bg-transparent px-2 py-1 text-sm" placeholder="직접" value={customLength} onChange={(e) => setCustomLength(e.target.value)} />
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="seg min-w-0 flex-1">
+                  {LENGTHS.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      className={!customLength && length === item ? "on" : ""}
+                      onClick={() => {
+                        setLength(item);
+                        setCustomLength("");
+                      }}
+                    >
+                      {item}초
+                    </button>
+                  ))}
+                </div>
+                <input className="w-20 rounded-lg border border-[var(--line)] bg-transparent px-2 py-1 text-sm" placeholder="직접" value={customLength} onChange={(e) => setCustomLength(e.target.value)} />
               </div>
-              <div className="flex gap-2">
+              <div className="seg">
                 {(["16:9", "9:16"] as const).map((item) => (
-                  <button key={item} type="button" onClick={() => setRatio(item)} className={`rounded-lg px-3 py-1 text-sm ${ratio === item ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`}>
+                  <button key={item} type="button" className={ratio === item ? "on" : ""} onClick={() => setRatio(item)}>
                     {item}
                   </button>
                 ))}
               </div>
+              <button type="button" className="self-start text-sm text-slate-300" onClick={() => setReferenceOpen((open) => !open)}>
+                {referenceOpen ? "− 레퍼런스 접기" : "+ 레퍼런스 영상 추가 (선택)"}
+              </button>
+              {referenceOpen ? (
+                <div className="space-y-2">
+                  <input className="w-full rounded-xl border border-[var(--line)] bg-transparent p-3 text-sm" placeholder="레퍼런스 주소" value={referenceUrl} onChange={(e) => setReferenceUrl(e.target.value)} />
+                  {desktopDrop ? (
+                    <div
+                      onDragEnter={(event) => {
+                        event.preventDefault();
+                        setRefDragging(true);
+                      }}
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        setRefDragging(true);
+                      }}
+                      onDragLeave={() => setRefDragging(false)}
+                      onDrop={async (event) => {
+                        event.preventDefault();
+                        setRefDragging(false);
+                        const file = event.dataTransfer.files?.[0];
+                        if (file) await uploadReference(file);
+                      }}
+                      className={`rounded-xl border border-dashed p-3 text-sm text-slate-300 ${refDragging ? "border-[var(--accent)]" : "border-[var(--line)]"}`}
+                    >
+                      MP4/MOV 파일을 놓거나 고르세요.
+                      {referencePath ? <p className="mt-2 text-slate-200">파일: {referencePath.split("/").pop()}</p> : null}
+                    </div>
+                  ) : (
+                    <label className="inline-flex cursor-pointer rounded-xl border border-[var(--line)] px-3 py-2 text-sm">
+                      레퍼런스 영상 파일 고르기
+                      <input
+                        type="file"
+                        accept=".mp4,.mov,video/mp4,video/quicktime"
+                        className="hidden"
+                        onChange={async (event) => {
+                          const file = event.target.files?.[0];
+                          if (file) await uploadReference(file);
+                          event.target.value = "";
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+              ) : null}
               {running && job?.status !== "exporting" && job?.status !== "export_queued" ? (
                 <button type="button" className="w-full rounded-xl bg-[var(--danger)] px-4 py-3 text-sm font-semibold text-white" onClick={cancelJob}>
                   작업 중단
@@ -532,7 +615,6 @@ export default function HomePage() {
                 </button>
               )}
               {job?.message ? <p className="text-sm text-slate-300">{job.message}</p> : null}
-              <p className="text-xs text-slate-400">1차는 자막과 저화질 썸네일만 봅니다. 검수 전에는 고화질 다운로드, 2.5D, Veo를 하지 않습니다.</p>
             </div>
           </section>
         ) : null}
@@ -545,18 +627,14 @@ export default function HomePage() {
                 <p className="text-sm text-slate-300">1차 선별이 끝나면 여기에서 컷을 고칩니다.</p>
               ) : null}
               <div className="space-y-2">
-                <p className="text-sm">배경음악 미리듣기 · 1곡 선택</p>
-                {bgm.length ? (
-                  bgm.map((track) => (
-                    <label key={track.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--line)] p-2 text-sm">
-                      <input type="radio" name="bgm" checked={Boolean(track.selected)} onChange={() => patchBoard({ bgm_id: track.id })} />
-                      <span className="min-w-32">{track.title}</span>
-                      {job?.id ? <audio controls src={apiUrl(`/api/studio/jobs/${job.id}/bgm/${track.id}/audio`)} className="h-8 max-w-full" /> : null}
-                    </label>
-                  ))
-                ) : (
-                  <p className="text-xs text-slate-400">NAS 배경음악이 없습니다. 음악 없이 진행하거나 Lyria로 새 곡을 만들 수 있습니다.</p>
-                )}
+                <p className="text-sm">배경음악</p>
+                <BgmPlayer
+                  tracks={bgm}
+                  disabled={job?.status !== "reviewing" || !jobBgm.length}
+                  onSelect={(id) => {
+                    if (jobBgm.length) patchBoard({ bgm_id: id });
+                  }}
+                />
                 {job?.status === "lyria_queued" || job?.status === "lyria_generating" ? (
                   <button type="button" className="w-full rounded-xl bg-[var(--danger)] px-4 py-3 text-sm font-semibold text-white" onClick={cancelJob}>
                     작업 중단
@@ -571,7 +649,6 @@ export default function HomePage() {
                     Lyria로 새 곡 만들기
                   </button>
                 )}
-                <p className="text-xs text-slate-400">곡 파일 이름은 작업마다 `[Smart-Clip]_lyria_작업번호앞8자리_1~3` 입니다. 있는 파일은 덮어쓰지 않습니다.</p>
               </div>
             </div>
             {ACTS.map((act) => (
@@ -580,42 +657,68 @@ export default function HomePage() {
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {cards
                     .filter((card) => card.act === act.id)
-                    .map((card) => (
-                      <article
-                        key={card.id}
-                        draggable
-                        onDragStart={() => setDragId(card.id)}
-                        onDragOver={(event) => event.preventDefault()}
-                        onDrop={() => onDrop(card.id)}
-                        className={`rounded-xl border border-[var(--line)] p-3 ${card.excluded ? "opacity-40" : ""}`}
-                      >
-                        <div className="mb-2 flex items-start justify-between gap-2">
-                          <strong className="text-sm">{card.title}</strong>
-                          <button type="button" className="text-sm text-[var(--danger)]" onClick={() => patchBoard({ exclude: [card.id] })}>
-                            X
-                          </button>
-                        </div>
-                        {card.thumb_name ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={apiUrl(`/api/thumbs/${card.thumb_name}`)} alt="" className="mb-2 h-28 w-full rounded-lg object-cover" />
-                        ) : (
-                          <div className="mb-2 flex h-28 items-center justify-center rounded-lg bg-black/30 text-xs text-slate-400">{card.source_type || card.kind}</div>
-                        )}
-                        <p className="text-xs text-slate-300">화각 {card.shot || "-"} · {card.source_type || card.kind}</p>
-                        <p className="text-xs text-slate-400">{card.reason}</p>
-                        <p className="text-xs text-slate-400">예상 {Math.round(card.duration || 0)}초 · {card.place || ""} {card.emotion || ""}</p>
-                        {card.kind === "photo" ? (
-                          <div className="mt-2 flex gap-2 text-xs">
-                            <button type="button" className={`rounded px-2 py-1 ${card.motion === "parallax" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => patchBoard({ motions: { [card.id]: "parallax" } })}>
-                              2.5D
-                            </button>
-                            <button type="button" className={`rounded px-2 py-1 ${card.motion === "veo" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => patchBoard({ motions: { [card.id]: "veo" } })}>
-                              Veo
+                    .map((card) => {
+                      const src = thumbSrc(card);
+                      return (
+                        <article
+                          key={card.id}
+                          draggable
+                          onDragStart={() => setDragId(card.id)}
+                          onDragOver={(event) => event.preventDefault()}
+                          onDrop={() => onDrop(card.id)}
+                          className={`rounded-xl border border-[var(--line)] p-3 ${card.excluded ? "opacity-40" : ""}`}
+                        >
+                          <div className="mb-2 flex items-start justify-between gap-2">
+                            <strong className="text-sm">{cardTitle(card)}</strong>
+                            <button
+                              type="button"
+                              className="text-sm text-[var(--danger)]"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                patchBoard({ exclude: [card.id] });
+                              }}
+                            >
+                              X
                             </button>
                           </div>
-                        ) : null}
-                      </article>
-                    ))}
+                          <button type="button" className="mb-2 block w-full overflow-hidden rounded-lg" onClick={() => setPreview(card)}>
+                            {src ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={src}
+                                alt=""
+                                className="aspect-video w-full object-cover"
+                                loading="lazy"
+                                onError={(event) => {
+                                  event.currentTarget.style.display = "none";
+                                  const fallback = event.currentTarget.nextElementSibling as HTMLElement | null;
+                                  if (fallback) fallback.style.display = "flex";
+                                }}
+                              />
+                            ) : null}
+                            <div className={`aspect-video w-full items-center justify-center bg-black/30 text-xs text-slate-400 ${src ? "hidden" : "flex"}`}>
+                              미리보기 없음
+                            </div>
+                          </button>
+                          <p className="text-xs text-slate-300">
+                            {shotText(card) ? `화각 ${shotText(card)}` : "화각 없음"}
+                            {card.energy != null ? ` · 에너지 ${card.energy}` : ""}
+                          </p>
+                          {card.reason ? <p className="text-xs text-slate-400">{card.reason}</p> : <p className="text-xs text-slate-500">선정 이유 없음</p>}
+                          <p className="mt-1 truncate text-[11px] text-slate-500">{card.filename || card.title}</p>
+                          {card.kind === "photo" ? (
+                            <div className="mt-2 flex gap-2 text-xs">
+                              <button type="button" className={`rounded px-2 py-1 ${card.motion === "parallax" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => patchBoard({ motions: { [card.id]: "parallax" } })}>
+                                2.5D
+                              </button>
+                              <button type="button" className={`rounded px-2 py-1 ${card.motion === "veo" ? "bg-[var(--accent)] text-black" : "border border-[var(--line)]"}`} onClick={() => patchBoard({ motions: { [card.id]: "veo" } })}>
+                                Veo
+                              </button>
+                            </div>
+                          ) : null}
+                        </article>
+                      );
+                    })}
                 </div>
               </div>
             ))}
@@ -629,6 +732,30 @@ export default function HomePage() {
           <section className="mx-auto flex max-w-3xl flex-col gap-3">
             <div className="studio-card space-y-3 p-4">
               <h1 className="text-lg font-semibold">마스터 내보내기</h1>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="rounded-xl border border-[var(--line)] p-3">
+                  <p className="text-xs text-slate-400">클립 수</p>
+                  <p className="text-lg font-semibold">{summary?.clip_count ?? visibleCards.length}</p>
+                </div>
+                <div className="rounded-xl border border-[var(--line)] p-3">
+                  <p className="text-xs text-slate-400">총 길이</p>
+                  <p className="text-lg font-semibold">{summary?.total_duration != null ? `${summary.total_duration}초` : "—"}</p>
+                </div>
+                <div className="rounded-xl border border-[var(--line)] p-3">
+                  <p className="text-xs text-slate-400">해상도 / 비율</p>
+                  <p className="text-lg font-semibold">
+                    {summary?.resolution || "1920x1080"} · {summary?.ratio || (job?.settings?.ratio as string) || "16:9"}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[var(--line)] p-3">
+                  <p className="text-xs text-slate-400">선택한 배경음악</p>
+                  <p className="text-lg font-semibold">{summary?.bgm_title || "없음"}</p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--line)] p-3">
+                <p className="text-xs text-slate-400">생성된 FCPXML</p>
+                <p className="break-all text-sm">{fcpxmlPath || "아직 없음"}</p>
+              </div>
               <p className="text-sm text-slate-300">{job?.message || "검수를 마치면 여기에서 진행을 봅니다."}</p>
               <div className="h-2 overflow-hidden rounded-full bg-white/10">
                 <div className="h-full bg-[var(--accent)]" style={{ width: `${job?.percent || job?.progress?.percent || 0}%` }} />
@@ -661,15 +788,33 @@ export default function HomePage() {
                   {ios ? <p className="text-xs text-slate-400">파인더에서 열기는 맥에서만 됩니다. 아이폰에서는 경로를 복사하세요.</p> : null}
                 </div>
               ) : null}
-              {(job?.scan?.notes || []).map((note) => (
-                <p key={note} className="text-xs text-slate-400">
-                  {note}
-                </p>
-              ))}
             </div>
           </section>
         ) : null}
       </main>
+
+      {preview ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onClick={() => setPreview(null)}>
+          <div className="max-h-[90vh] w-full max-w-5xl" onClick={(event) => event.stopPropagation()}>
+            <div className="mb-2 flex items-center justify-between text-sm">
+              <span>{cardTitle(preview)}</span>
+              <button type="button" className="rounded-md border border-[var(--line)] px-2 py-1" onClick={() => setPreview(null)}>
+                닫기
+              </button>
+            </div>
+            {preview.kind === "photo" || (!preview.path && preview.thumb_name) ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={fileSrc(preview)} alt="" className="max-h-[80vh] w-full object-contain" />
+            ) : preview.path ? (
+              <video src={fileSrc(preview)} controls autoPlay className="max-h-[80vh] w-full bg-black" />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={thumbSrc(preview)} alt="" className="max-h-[80vh] w-full object-contain" />
+            )}
+            <p className="mt-2 truncate text-xs text-slate-400">{preview.filename || preview.title}</p>
+          </div>
+        </div>
+      ) : null}
 
       <SettingsModal
         open={settingsOpen}
