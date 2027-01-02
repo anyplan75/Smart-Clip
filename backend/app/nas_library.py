@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -208,7 +209,26 @@ def _quick_counts(folder: Path) -> tuple[int, int, str]:
         scan = scan_folder(folder)
         return int(scan["video_count"]), int(scan["photo_count"]), str(scan["kind"])
     except Exception:  # noqa: BLE001
-        return 0, 0, "empty"
+        return None, None, "unknown"
+
+
+def _iterdir_retry(folder: Path) -> list[Path]:
+    """맥 SMB의 Interrupted system call을 짧게 다시 시도합니다."""
+    last: OSError | None = None
+    for index in range(4):
+        try:
+            return sorted(folder.iterdir(), key=lambda p: p.name)
+        except InterruptedError as exc:
+            last = exc
+            time.sleep(0.2 * (index + 1))
+        except OSError as exc:
+            if getattr(exc, "errno", None) != 4:
+                raise
+            last = exc
+            time.sleep(0.2 * (index + 1))
+    if last:
+        raise last
+    return []
 
 
 def list_nas_folders() -> dict:
@@ -216,7 +236,7 @@ def list_nas_folders() -> dict:
     folders = []
     # NAS_OUTPUT_PATH(Smart Clip) 바로 아래 실제 폴더를 보여 줍니다.
     try:
-        items = sorted(root.iterdir(), key=lambda p: p.name)
+        items = _iterdir_retry(root)
     except OSError as exc:
         raise RuntimeError("NAS 폴더 목록을 읽지 못했습니다. 연결을 확인해 주세요.") from exc
     for item in items:

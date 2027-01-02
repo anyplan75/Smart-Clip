@@ -50,7 +50,9 @@ function shotText(card: StudioCard) {
 }
 
 function cardTitle(card: StudioCard) {
-  return card.scene_title || card.title || "고른 장면";
+  const title = (card.scene_title || "").trim();
+  if (title) return title;
+  return "장면 요약 없음";
 }
 
 function thumbSrc(card: StudioCard) {
@@ -156,12 +158,39 @@ export default function HomePage() {
       }
     }
     load();
-    const timer = setInterval(load, 8000);
+    const timer = setInterval(async () => {
+      try {
+        const data = await api<SystemStatus>("/api/status");
+        if (!cancelled) setStatus(data);
+      } catch {
+        if (!cancelled) setStatus(null);
+      }
+    }, 8000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [serverUrl, nasFolder]);
+  }, [serverUrl]);
+
+  useEffect(() => {
+    if (sourceKind !== "nas") return;
+    let cancelled = false;
+    api<{ folders: NasFolder[] }>("/api/nas/folders")
+      .then((folderData) => {
+        if (cancelled) return;
+        setFolders(folderData.folders || []);
+        setFolderError("");
+        if (!nasFolder && folderData.folders[0]) setNasFolder(folderData.folders[0].path);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setFolders([]);
+        setFolderError(err instanceof Error ? err.message : "NAS 폴더 목록을 읽지 못했습니다.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceKind, nasFolder]);
 
   useEffect(() => {
     api<{ job: StudioJob | null }>("/api/studio/jobs/latest")
@@ -520,7 +549,10 @@ export default function HomePage() {
                     <option value="">{folders.length ? "폴더를 고르세요" : "폴더 목록 없음"}</option>
                     {folders.map((folder) => (
                       <option key={folder.path} value={folder.path}>
-                        {folder.name} · 영상 {folder.video_count} · 사진 {folder.photo_count}
+                        {folder.name}
+                        {folder.video_count != null && folder.photo_count != null
+                          ? ` · 영상 ${folder.video_count} · 사진 ${folder.photo_count}`
+                          : ""}
                       </option>
                     ))}
                   </select>
@@ -614,7 +646,9 @@ export default function HomePage() {
                   AI 감독 1차 선별 및 스토리보드 구성
                 </button>
               )}
-              {job?.message ? <p className="text-sm text-slate-300">{job.message}</p> : null}
+              {running && job?.status !== "exporting" && job?.status !== "export_queued" && job?.message ? (
+                <p className="text-sm text-slate-300">{job.message}</p>
+              ) : null}
             </div>
           </section>
         ) : null}

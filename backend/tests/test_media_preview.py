@@ -54,4 +54,24 @@ def test_shot_and_title_do_not_invent_dummy_values():
     assert display_shot("") == ""
     title = scene_title({"title": "KakaoTalk_very_long_name.mp4", "shot": "와이드", "place": "실내", "reason": "클립 기반 자동 선정"})
     assert "KakaoTalk" not in title
-    assert title
+    assert "전경" not in title
+    assert "중경" not in title
+    folder_title = scene_title(
+        {
+            "title": "KakaoTalk_20251230_125247271.png",
+            "path": "/Volumes/video/Smart Clip/서귀포제일교회/촬영사진/교회 전경/KakaoTalk_20251230_125247271.png",
+            "shot": "미디엄",
+            "place": "실내",
+        }
+    )
+    assert folder_title == "교회 전경"
+    sermon = scene_title(
+        {
+            "title": "004_04_[점수85]_2026 년 12월 6일 대림절 두번째 주일 예배 _그 때에 비로소_ 창세[기 4장 26절_01m21s-03m28s.mp4",
+            "path": "/Volumes/video/Smart Clip/서귀포제일교회/004_04_[점수85]_예배.mp4",
+            "shot": "와이드",
+            "place": "예배당",
+        }
+    )
+    assert "그 때에 비로소" in sermon
+    assert "전경" not in sermon

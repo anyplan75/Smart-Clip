@@ -522,7 +522,7 @@ def nas_folders() -> dict:
             [sys.executable, "-c", script],
             capture_output=True,
             text=True,
-            timeout=12,
+            timeout=45,
             cwd=str(Path(__file__).resolve().parents[1]),
             env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
         )

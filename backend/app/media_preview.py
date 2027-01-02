@@ -6,9 +6,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
+import time
 import unicodedata
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from .nas_library import PHOTO_EXT, VIDEO_EXT
 from .nas_path import current_resolved_path
 
 THUMB_WIDTH = 480
-MAKE_TIMEOUT_SEC = 20
+MAKE_TIMEOUT_SEC = 35
 AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg"}
 _THUMB_GATE = threading.Semaphore(2)
 
@@ -63,6 +65,25 @@ def _is_under(path: Path, root: Path) -> bool:
     return resolved == base or base in resolved.parents
 
 
+def _retry_os(action, tries: int = 4):
+    """맥 SMB가 Interrupted system call을 내면 짧게 다시 시도합니다."""
+    last: OSError | None = None
+    for index in range(tries):
+        try:
+            return action()
+        except InterruptedError as exc:
+            last = exc
+            time.sleep(0.15 * (index + 1))
+        except OSError as exc:
+            if getattr(exc, "errno", None) != 4:
+                raise
+            last = exc
+            time.sleep(0.15 * (index + 1))
+    if last:
+        raise last
+    raise OSError("NAS 파일을 확인하지 못했습니다.")
+
+
 def resolve_allowed_media(raw: str) -> Path:
     """NAS 또는 작업 폴더 안의 실제 파일만 돌려줍니다."""
     text = (raw or "").strip()
@@ -78,11 +99,15 @@ def resolve_allowed_media(raw: str) -> Path:
     if not any(_is_under(resolved, root) for root in allowed_roots()):
         raise RuntimeError("NAS와 작업 폴더 밖의 파일은 열 수 없습니다.")
     # 맥 NAS는 NFC·NFD 이름이 섞일 수 있어, 못 찾으면 같은 폴더에서 다시 찾습니다.
-    if not resolved.is_file():
+    try:
+        found = bool(_retry_os(resolved.is_file))
+    except OSError:
+        found = False
+    if not found:
         parent = resolved.parent
         want = _nfc(resolved.name)
         try:
-            names = os.listdir(parent)
+            names = _retry_os(lambda: os.listdir(parent))
         except OSError:
             names = []
         for name in names:
@@ -91,7 +116,11 @@ def resolve_allowed_media(raw: str) -> Path:
                 break
     if not any(_is_under(resolved, root) for root in allowed_roots()):
         raise RuntimeError("NAS와 작업 폴더 밖의 파일은 열 수 없습니다.")
-    if not resolved.is_file():
+    try:
+        found = bool(_retry_os(resolved.is_file))
+    except OSError as exc:
+        raise RuntimeError("미리볼 파일을 읽지 못했습니다. NAS 연결을 확인해 주세요.") from exc
+    if not found:
         raise RuntimeError("미리볼 파일을 찾지 못했습니다. NAS 연결을 확인해 주세요.")
     return resolved
 
@@ -274,6 +303,26 @@ def _make_thumbnail_timed(raw_path: str, start: float | None = None) -> Path:
     return dest
 
 
+def _copy_nas_photo(src: Path) -> Path:
+    """NAS 사진은 작업 폴더로 한 번 복사한 뒤 작은 JPEG를 만듭니다."""
+    cache_dir = settings.data_dir / "media_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        stamp = int(_retry_os(src.stat).st_mtime)
+        size = int(_retry_os(src.stat).st_size)
+    except OSError:
+        stamp, size = 0, 0
+    digest = hashlib.sha1(f"{src}|{stamp}|{size}".encode("utf-8")).hexdigest()[:20]
+    dest = cache_dir / f"{digest}{src.suffix.lower() or '.img'}"
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    data = _retry_os(src.read_bytes)
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    return dest
+
+
 def make_thumbnail(raw_path: str, start: float | None = None) -> Path:
     """사진 또는 영상에서 480px JPEG를 만들고 작업 폴더에 캐시합니다."""
     src = resolve_allowed_media(raw_path)
@@ -290,8 +339,11 @@ def make_thumbnail(raw_path: str, start: float | None = None) -> Path:
             tmp.unlink()
         except OSError:
             pass
+    work_src = src
+    if kind == "photo" and str(src).startswith("/Volumes/"):
+        work_src = _copy_nas_photo(src)
     if kind == "photo":
-        _photo_jpeg(src, tmp)
+        _photo_jpeg(work_src, tmp)
     else:
         _video_jpeg(src, tmp, stamp)
     tmp.replace(dest)
@@ -334,22 +386,83 @@ def display_shot(raw: object) -> str:
     return SHOT_LABELS.get(text, SHOT_LABELS.get(text.lower(), text))
 
 
+GENERIC_FOLDERS = {
+    "촬영영상",
+    "촬영사진",
+    "smart clip",
+    "youtube",
+    "_generated_clips",
+    "_generated_bgm",
+}
+SHOT_WORDS = {"전경", "중경", "근접", "와이드", "미디엄", "클로즈업"}
+TIMECODE_TAIL = re.compile(r"[_ ]\d+h\d+m\d+s.*$|[_ ]\d+m\d+s.*$", re.I)
+SCORE_HEAD = re.compile(r"^\d+_+\d+_\[점수\d+\]_?")
+
+
+def _short(text: str, limit: int = 22) -> str:
+    value = _nfc(str(text or "")).strip(" ._")
+    if not value:
+        return ""
+    return value[:limit] + ("…" if len(value) > limit else "")
+
+
+def _looks_like_filename(text: str) -> bool:
+    lowered = text.lower()
+    return lowered.endswith((".mp4", ".mov", ".m4v", ".jpg", ".jpeg", ".png", ".heic")) or lowered.startswith("kakaotalk_")
+
+
+def _filename_scene(name: str) -> str:
+    """파일 이름 안에 적힌 설교 제목·본문만 짧은 장면 요약으로 씁니다."""
+    stem = _nfc(Path(name).stem)
+    quoted = re.search(r"[“\"]([^”\"]{2,40})[”\"]", stem)
+    if quoted:
+        return _short(quoted.group(1))
+    normalized = re.sub(r"\s*_\s*", "_", stem)
+    marked = [part.strip() for part in normalized.split("_") if part.strip()]
+    nicknames = []
+    for text in marked:
+        if not text or TIMECODE_TAIL.search(text) or "점수" in text:
+            continue
+        if re.search(r"[가-힣]", text) and not re.search(r"\d{4}", text) and "예배" not in text:
+            nicknames.append(text)
+    if nicknames:
+        return _short(nicknames[0])
+    cleaned = SCORE_HEAD.sub("", stem)
+    cleaned = TIMECODE_TAIL.sub("", cleaned)
+    verse = re.search(r"((?:창세\[?기|출애굽기|신명기|여호수아|마가복음|히브리서|에베소서)[^_]{0,24})", cleaned)
+    if verse:
+        return _short(verse.group(1).replace("[", ""))
+    return ""
+
+
+def _folder_scene(path_text: str) -> str:
+    if not path_text:
+        return ""
+    parent = _nfc(Path(path_text).parent.name).strip()
+    if not parent or parent.lower() in GENERIC_FOLDERS or parent in GENERIC_FOLDERS:
+        return ""
+    if parent.startswith("."):
+        return ""
+    return _short(parent)
+
+
 def scene_title(card: dict) -> str:
-    """긴 파일 이름 대신 짧은 장면 요약을 만듭니다."""
+    """긴 파일 이름·화각 대신 짧은 장면 요약을 만듭니다. 없는 값은 지어내지 않습니다."""
     captions = str(card.get("captions") or "").strip()
-    if captions:
-        return captions[:18] + ("…" if len(captions) > 18 else "")
-    shot = display_shot(card.get("shot"))
+    if captions and captions not in {"미지정"}:
+        return _short(captions)
+    from_name = _filename_scene(str(card.get("filename") or card.get("title") or card.get("path") or ""))
+    if from_name:
+        return from_name
+    from_folder = _folder_scene(str(card.get("path") or ""))
+    if from_folder:
+        return from_folder
     place = str(card.get("place") or "").strip()
     emotion = str(card.get("emotion") or "").strip()
-    parts = [p for p in (place, shot, emotion) if p and p not in {"미지정"}]
+    parts = [p for p in (place, emotion) if p and p not in {"미지정"} and p not in SHOT_WORDS]
     if parts:
         return " · ".join(parts[:2])
-    reason = str(card.get("reason") or "").strip()
-    if reason and reason not in {"클립 기반 자동 선정", "미지정"}:
-        return reason[:18]
-    kind = str(card.get("source_type") or card.get("kind") or "").strip()
-    return kind or "고른 장면"
+    return ""
 
 
 def enrich_card(card: dict) -> dict:

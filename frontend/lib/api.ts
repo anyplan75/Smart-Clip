@@ -35,8 +35,8 @@ export type FolderScan = {
 export type NasFolder = {
   name: string;
   path: string;
-  video_count: number;
-  photo_count: number;
+  video_count: number | null;
+  photo_count: number | null;
   kind: string;
 };
 
