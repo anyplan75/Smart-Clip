@@ -35,8 +35,8 @@ export type FolderScan = {
 export type NasFolder = {
   name: string;
   path: string;
-  video_count: number;
-  photo_count: number;
+  video_count: number | null;
+  photo_count: number | null;
   kind: string;
 };
 
@@ -51,6 +51,41 @@ export type EditJob = {
   errors: { message: string }[];
   progress: { percent: number; message: string; stage: string } | null;
   bgm: { id: string; path: string; title: string; selected: number }[];
+  steps?: EditStep[];
+  percent?: number;
+  result?: {
+    folder: string;
+    mac_folder: string;
+    files: {
+      label: string;
+      path: string;
+      mac_path: string;
+      name?: string;
+      exists: boolean;
+      timeline?: boolean;
+      media_root?: string;
+    }[];
+  };
+  created_at?: string;
+  updated_at?: string;
+};
+
+/** Final Cut Pro가 원본을 여는 위치(NAS 기본, 외장 SSD 등). */
+export type MediaRoots = {
+  default: string;
+  last: string;
+  recent: string[];
+};
+
+export type EditStep = {
+  id: string;
+  label: string;
+  status: "pending" | "running" | "done" | "skipped" | "failed";
+  done: number | null;
+  total: number | null;
+  detail: string;
+  started_at: string | null;
+  finished_at: string | null;
 };
 
 export type Preset = {
@@ -145,6 +180,82 @@ export type JobSummary = {
   done_count: number;
   failed_count: number;
   waiting_count: number;
+  skipped_count?: number;
+};
+
+export type StudioCard = {
+  id: string;
+  kind: string;
+  source_type?: string;
+  title: string;
+  scene_title?: string;
+  filename?: string;
+  shot?: string;
+  shot_label?: string;
+  place?: string;
+  color?: string;
+  emotion?: string;
+  energy?: number | null;
+  reason?: string;
+  duration?: number;
+  start?: number;
+  path?: string;
+  act?: string;
+  act_label?: string;
+  excluded?: boolean;
+  motion?: string;
+  thumb_name?: string | null;
+  captions?: string;
+  url?: string;
+};
+
+export type StudioJob = {
+  id: string;
+  status: string;
+  message: string | null;
+  output_dir: string | null;
+  settings: Record<string, unknown>;
+  scan: {
+    cards?: StudioCard[];
+    bgm?: { id: string; path: string; title: string; selected: number }[];
+    notes?: string[];
+    meta_note?: string;
+    hq_download?: boolean;
+    report?: Record<string, unknown>;
+  };
+  errors: { message: string }[];
+  progress: { percent: number; message: string; stage: string } | null;
+  percent?: number;
+  summary?: {
+    clip_count: number;
+    total_duration: number;
+    ratio: string;
+    resolution: string;
+    bgm_title: string;
+    fcpxml: string;
+  };
+  result?: {
+    folder: string;
+    mac_folder: string;
+    finder_mac_only?: boolean;
+    files: { label: string; path: string; mac_path: string; name?: string; exists: boolean }[];
+  };
+};
+
+export type YoutubeSaveJob = {
+  id: string;
+  status: string;
+  kind: "video" | "audio" | string;
+  message: string | null;
+  output_dir: string | null;
+  percent?: number;
+  progress?: { percent: number; message: string; stage: string } | null;
+  result?: {
+    folder: string;
+    mac_folder: string;
+    audio_note?: string | null;
+    files: { title?: string; path: string; mac_path: string; name?: string; ext?: string; note?: string; exists: boolean }[];
+  };
 };
 
 export const SERVER_URL_KEY = "[Smart-Clip]_serverUrl";
@@ -175,6 +286,7 @@ export function summariesFromJobs(jobs: Job[], summaries?: JobSummary[]): JobSum
       done_count: videos.filter((item) => item.status === "analyzed" || item.status === "saved").length,
       failed_count: videos.filter((item) => item.status === "failed" || item.status === "cancelled").length,
       waiting_count: videos.filter((item) => ["queued", "retry", "running"].includes(item.status)).length,
+      skipped_count: videos.filter((item) => item.status === "skipped").length,
     };
   });
 }
@@ -185,8 +297,8 @@ export function isNativeApp(): boolean {
   if (cap?.isNativePlatform?.()) return true;
   const protocol = window.location.protocol;
   if (protocol === "capacitor:" || protocol === "ionic:") return true;
-  // 웹은 3000번에서 /api 중계를 쓰고, 앱 안의 화면은 서버 주소가 필요합니다.
-  return window.location.port !== "3000";
+  // 웹은 43130번에서 /api 중계를 쓰고, 앱 안의 화면은 서버 주소가 필요합니다.
+  return window.location.port !== "43130";
 }
 
 /** 아이폰·아이패드에서는 끌어다 놓기를 쓰지 않습니다. */
@@ -222,7 +334,7 @@ export function normalizeServerUrl(raw: string): string {
   if (!/^https?:\/\//i.test(text)) text = `http://${text}`;
   try {
     const url = new URL(text);
-    if (!url.port) url.port = "8000";
+    if (!url.port) url.port = "43100";
     return url.origin;
   } catch {
     return "";

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -19,7 +19,16 @@ from .config import ensure_data_dirs, settings
 from .hardware import detect_hardware
 from .keys import gemini_ready
 from .nas import nas_status, system_status
-from .nas_library import list_nas_folders, resolve_source_folder, scan_folder
+from .edit_steps import overall_percent
+from .nas_library import (
+    load_media_roots,
+    media_root_label,
+    normalize_media_root,
+    remember_media_root,
+    resolve_source_folder,
+    scan_folder,
+    to_mac_path,
+)
 from .cookie_settings import cookie_status, save_cookie_settings
 from .nas_path import (
     DEFAULT_ENTERED_PATH,
@@ -29,10 +38,16 @@ from .nas_path import (
     resolve_nas_path,
     save_entered_nas_path,
 )
-from .stage2_worker import start_stage2_worker
+from .stage2_worker import rebuild_timeline, start_stage2_worker
 from .urls import extract_youtube_urls
 from .reference_flow import get_or_analyze_style_card
 from .worker import cancel_job, retry_failed, save_selected, start_worker
+from .api_keys import key_status, save_keys
+from .audio_bgm import free_path, list_nas_bgm
+from .studio_presets import PRESETS
+from .studio_worker import cancel_studio_job, queue_export, queue_lyria, start_studio_worker, studio_result_view, update_board
+from .youtube_save import cancel_save, queue_save, save_view, start_youtube_save_worker
+from .media_preview import make_thumbnail_timed, media_kind, resolve_allowed_media
 
 app = FastAPI(title="Smart-Clip", version="0.1.0")
 app.add_middleware(
@@ -58,6 +73,8 @@ def on_startup() -> None:
     db.init_db()
     start_worker()
     start_stage2_worker()
+    start_studio_worker()
+    start_youtube_save_worker()
 
 
 class ParseBody(BaseModel):
@@ -201,6 +218,53 @@ class EditBody(BaseModel):
     style_card_id: str = ""
     style_card: dict[str, Any] = Field(default_factory=dict)
     style_card_overrides: dict[str, Any] = Field(default_factory=dict)
+    # Final Cut Pro가 원본을 여는 위치(예: /Volumes/Extreme SSD/MOVIE). 비우면 NAS 기본 위치.
+    media_root: str = ""
+
+
+class MediaRootBody(BaseModel):
+    media_root: str = ""
+
+
+class StudioBody(BaseModel):
+    source_kind: str = "youtube"
+    youtube_text: str = ""
+    urls: list[str] = Field(default_factory=list)
+    nas_folder: str = ""
+    intent: str = ""
+    preset: str = "documentary"
+    length: str = "60"
+    ratio: str = "16:9"
+    reference_url: str = ""
+    reference_path: str = ""
+    pad_before: float = 3
+    pad_after: float = 3
+    mismatch: str = "blur"
+    ducking: bool = True
+    fps: str = "30"
+    media_root: str = ""
+
+
+class StudioBoardBody(BaseModel):
+    order: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    include: list[str] = Field(default_factory=list)
+    motions: dict[str, str] = Field(default_factory=dict)
+    bgm_id: str = ""
+
+
+class StudioExportBody(BaseModel):
+    media_root: str = ""
+    mismatch: str = "blur"
+    ducking: bool = True
+    pad_before: float | None = None
+    pad_after: float | None = None
+
+
+class ApiKeyBody(BaseModel):
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+    anthropic_api_key: str = ""
 
 
 class BlueprintBody(BaseModel):
@@ -396,6 +460,42 @@ def set_youtube_cookies(body: YoutubeCookieBody) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+class YoutubeSaveBody(BaseModel):
+    kind: str = "video"
+    youtube_text: str = ""
+    urls: list[str] = Field(default_factory=list)
+
+
+@app.post("/api/youtube/save")
+def youtube_save_start(body: YoutubeSaveBody) -> dict:
+    urls = body.urls or extract_youtube_urls(body.youtube_text)
+    try:
+        return {"job": save_view(queue_save(body.kind, urls))}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/youtube/save/latest")
+def youtube_save_latest() -> dict:
+    return {"job": save_view(db.latest_youtube_save())}
+
+
+@app.get("/api/youtube/save/{job_id}")
+def youtube_save_detail(job_id: str) -> dict:
+    snap = save_view(db.youtube_save_snapshot(job_id))
+    if not snap:
+        raise HTTPException(status_code=404, detail="유튜브 저장 작업을 찾지 못했습니다.")
+    return snap
+
+
+@app.post("/api/youtube/save/{job_id}/cancel")
+def youtube_save_cancel(job_id: str) -> dict:
+    try:
+        return {"job": cancel_save(job_id)}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/nas/path")
 def set_nas_path(body: NasPathBody) -> dict:
     try:
@@ -407,10 +507,37 @@ def set_nas_path(body: NasPathBody) -> dict:
 
 @app.get("/api/nas/folders")
 def nas_folders() -> dict:
+    import json
+    import os
+    import subprocess
+    import sys
+
+    script = (
+        "import json\n"
+        "from app.nas_library import list_nas_folders\n"
+        "print(json.dumps(list_nas_folders(), ensure_ascii=False))\n"
+    )
     try:
-        return list_nas_folders()
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=45,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=400, detail="NAS 폴더 목록을 읽는 데 시간이 너무 걸립니다. 연결을 확인해 주세요.") from exc
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        last = err[-1] if err else "NAS 폴더 목록을 읽지 못했습니다."
+        if "RuntimeError:" in last:
+            last = last.split("RuntimeError:", 1)[-1].strip()
+        raise HTTPException(status_code=400, detail=last or "NAS 폴더 목록을 읽지 못했습니다.")
+    try:
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="NAS 폴더 목록을 읽지 못했습니다.") from exc
 
 
 @app.post("/api/nas/scan")
@@ -474,9 +601,9 @@ def analyze_reference(body: ReferenceAnalyzeBody) -> dict[str, Any]:
 async def stage2_upload(file: UploadFile = File(...)) -> dict:
     ensure_data_dirs()
     safe = Path(file.filename or "upload.bin").name
-    dest = settings.upload_dir / safe
+    dest = free_path(settings.upload_dir / safe)
     dest.write_bytes(await file.read())
-    return {"path": str(dest), "name": safe}
+    return {"path": str(dest), "name": dest.name}
 
 
 @app.get("/api/stage2/blueprints")
@@ -505,23 +632,103 @@ def create_edit_job(body: EditBody) -> dict:
         )
     if scan.get("style_card") and not payload.get("style_card"):
         payload["style_card"] = scan["style_card"]
+    try:
+        payload["media_root"] = normalize_media_root(payload.get("media_root"))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    remember_media_root(payload["media_root"])
     job_id = db.create_edit_job(str(folder), payload, scan)
-    return {"job_id": job_id, "job": db.edit_snapshot(job_id)}
+    return {"job_id": job_id, "job": _edit_view(db.edit_snapshot(job_id))}
+
+
+def _edit_view(snap: dict | None) -> dict | None:
+    """끝난 자동편집이면 결과 파일 위치(NAS 경로와 맥에서 여는 경로)를 붙입니다."""
+    if not snap:
+        return snap
+    status = snap.get("status")
+    if status == "done":
+        snap["percent"] = 100
+    elif snap.get("steps"):
+        snap["percent"] = overall_percent(snap["steps"])
+    else:
+        snap["percent"] = int((snap.get("progress") or {}).get("percent") or 0)
+    out = snap.get("output_dir")
+    if snap.get("status") == "done" and out:
+        folder = Path(out)
+        # 작업별 이름(예: [Smart-Clip]_timeline_<작업ID 8자리>.fcpxml)을 쓰고, 예전 작업은 옛 이름을 씁니다.
+        made = (snap.get("scan") or {}).get("result_files") or {}
+        timelines = made.get("timelines") or [
+            {"path": made.get("timeline") or str(folder / "timeline.fcpxml"), "root": "", "label": "nas"}
+        ]
+        files = [
+            (_timeline_label(item), Path(item["path"]), item.get("root") or "", True) for item in timelines
+        ] + [
+            ("요약", Path(made.get("summary") or folder / "summary.md"), "", False),
+            ("사진 영상·고른 이유 기록", folder / "_generated_clips", "", False),
+            ("배경음악", folder / "_generated_bgm", "", False),
+        ]
+        snap["result"] = {
+            "folder": str(folder),
+            "mac_folder": to_mac_path(str(folder)),
+            "files": [
+                {
+                    "label": label,
+                    "path": str(path),
+                    "mac_path": to_mac_path(str(path)),
+                    "name": path.name,
+                    "exists": path.exists(),
+                    "timeline": is_timeline,
+                    "media_root": root,
+                }
+                for label, path, root, is_timeline in files
+            ],
+        }
+    return snap
+
+
+def _timeline_label(item: dict) -> str:
+    root = item.get("root") or ""
+    label = item.get("label") or (media_root_label(root) if root else "nas")
+    if label == "nas":
+        return "Final Cut Pro 타임라인 (NAS 원본용)"
+    return f"Final Cut Pro 타임라인 ({root} 원본용)"
+
+
+@app.get("/api/stage2/media-roots")
+def media_roots() -> dict:
+    """Final Cut 원본 위치: 기본(NAS), 마지막으로 쓴 값, 최근 값."""
+    return load_media_roots()
+
+
+@app.post("/api/stage2/jobs/{job_id}/fcpxml")
+def rebuild_job_fcpxml(job_id: str, body: MediaRootBody) -> dict:
+    """같은 편집을 다른 원본 위치용 FCPXML로만 다시 만듭니다(재분석·API 호출 없음)."""
+    try:
+        made = rebuild_timeline(job_id, body.media_root)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"made": {**made, "name": Path(made["path"]).name}, "job": _edit_view(db.edit_snapshot(job_id))}
 
 
 @app.get("/api/stage2/jobs")
 def edit_jobs() -> dict:
     items = []
     for job in db.list_edit_jobs(20):
-        snap = db.edit_snapshot(job["id"])
+        snap = _edit_view(db.edit_snapshot(job["id"]))
         if snap:
             items.append(snap)
     return {"jobs": items}
 
 
+@app.get("/api/stage2/jobs/latest")
+def edit_job_latest() -> dict:
+    """화면을 다시 열면 서버에 저장된 마지막 자동편집을 이어서 보여 줍니다."""
+    return {"job": _edit_view(db.latest_edit_job())}
+
+
 @app.get("/api/stage2/jobs/{job_id}")
 def edit_job_detail(job_id: str) -> dict:
-    snap = db.edit_snapshot(job_id)
+    snap = _edit_view(db.edit_snapshot(job_id))
     if not snap:
         raise HTTPException(status_code=404, detail="자동편집 작업을 찾지 못했습니다.")
     return snap
@@ -535,7 +742,7 @@ async def edit_job_events(job_id: str):
     async def gen():
         last = ""
         while True:
-            snap = db.edit_snapshot(job_id)
+            snap = _edit_view(db.edit_snapshot(job_id))
             payload = json.dumps(snap, ensure_ascii=False)
             if payload != last:
                 yield f"data: {payload}\n\n"
@@ -553,7 +760,28 @@ def choose_bgm(job_id: str, bgm_id: str) -> dict:
     if not db.get_edit_job(job_id):
         raise HTTPException(status_code=404, detail="자동편집 작업을 찾지 못했습니다.")
     db.select_bgm(job_id, bgm_id)
-    return {"job": db.edit_snapshot(job_id)}
+    return {"job": _edit_view(db.edit_snapshot(job_id))}
+
+
+@app.get("/api/media/thumbnail")
+def media_thumbnail(path: str = Query(""), start: float | None = Query(None)):
+    try:
+        dest = make_thumbnail_timed(path, start)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return FileResponse(dest, media_type="image/jpeg")
+
+
+@app.get("/api/media/file")
+def media_file(path: str = Query("")):
+    try:
+        src = resolve_allowed_media(path)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    kind = media_kind(src)
+    if kind not in {"photo", "video", "audio"}:
+        raise HTTPException(status_code=400, detail="사진·영상·소리 파일만 열 수 있습니다.")
+    return FileResponse(src)
 
 
 @app.get("/api/thumbs/{name}")
@@ -566,3 +794,161 @@ def thumb(name: str):
     if safe and "." not in safe:
         raise HTTPException(status_code=404, detail="미리보기 그림이 없습니다.")
     raise HTTPException(status_code=404, detail="미리보기 그림이 없습니다.")
+
+
+@app.get("/api/keys")
+def get_keys() -> dict:
+    return key_status()
+
+
+@app.post("/api/keys")
+def post_keys(body: ApiKeyBody) -> dict:
+    return save_keys(body.model_dump())
+
+
+@app.get("/api/studio/presets")
+def studio_presets() -> dict:
+    return {"presets": list(PRESETS.values())}
+
+
+@app.get("/api/studio/bgm")
+def studio_bgm() -> dict:
+    import subprocess
+    import sys
+
+    script = (
+        "import json\n"
+        "from app.audio_bgm import list_nas_bgm\n"
+        "print(json.dumps(list_nas_bgm(), ensure_ascii=False))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env={**__import__("os").environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        )
+    except subprocess.TimeoutExpired:
+        return {"tracks": [], "error": "배경음악 목록을 읽는 데 시간이 너무 걸립니다."}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        last = err[-1] if err else "배경음악 목록을 읽지 못했습니다."
+        if "RuntimeError:" in last:
+            last = last.split("RuntimeError:", 1)[-1].strip()
+        return {"tracks": [], "error": last}
+    try:
+        tracks = json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001
+        tracks = []
+    if isinstance(tracks, dict):
+        tracks = tracks.get("tracks") or []
+    return {"tracks": tracks}
+
+
+@app.post("/api/studio/jobs")
+def create_studio_job_api(body: StudioBody) -> dict:
+    payload = body.model_dump()
+    if payload["source_kind"] == "nas":
+        if not (payload.get("nas_folder") or "").strip():
+            raise HTTPException(status_code=400, detail="NAS 폴더를 골라 주세요.")
+        try:
+            folder = resolve_source_folder(payload["nas_folder"])
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        payload["nas_folder"] = str(folder)
+    else:
+        urls = payload.get("urls") or extract_youtube_urls(payload.get("youtube_text") or "")
+        if not urls:
+            raise HTTPException(status_code=400, detail="유튜브 주소를 넣어 주세요.")
+        payload["urls"] = urls
+    if not (payload.get("intent") or "").strip():
+        raise HTTPException(status_code=400, detail="한 줄 기획 의도를 적어 주세요.")
+    try:
+        payload["media_root"] = normalize_media_root(payload.get("media_root"))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    job_id = db.create_studio_job(payload, payload.get("nas_folder") or "")
+    return {"job_id": job_id, "job": studio_result_view(db.studio_snapshot(job_id))}
+
+
+@app.get("/api/studio/jobs/latest")
+def studio_latest() -> dict:
+    return {"job": studio_result_view(db.latest_studio_job())}
+
+
+@app.get("/api/studio/jobs/{job_id}")
+def studio_detail(job_id: str) -> dict:
+    snap = studio_result_view(db.studio_snapshot(job_id))
+    if not snap:
+        raise HTTPException(status_code=404, detail="스튜디오 작업을 찾지 못했습니다.")
+    return snap
+
+
+@app.get("/api/studio/jobs/{job_id}/events")
+async def studio_events(job_id: str):
+    if not db.get_studio_job(job_id):
+        raise HTTPException(status_code=404, detail="스튜디오 작업을 찾지 못했습니다.")
+
+    async def gen():
+        last = ""
+        while True:
+            snap = studio_result_view(db.studio_snapshot(job_id))
+            payload = json.dumps(snap, ensure_ascii=False)
+            if payload != last:
+                yield f"data: {payload}\n\n"
+                last = payload
+            if snap and snap.get("status") in {"reviewing", "done", "failed", "cancelled"}:
+                yield f"data: {payload}\n\n"
+                break
+            await asyncio.sleep(1)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.post("/api/studio/jobs/{job_id}/cancel")
+def studio_cancel(job_id: str) -> dict:
+    try:
+        return {"job": cancel_studio_job(job_id)}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/studio/jobs/{job_id}/board")
+def studio_board(job_id: str, body: StudioBoardBody) -> dict:
+    try:
+        return {"job": studio_result_view(update_board(job_id, body.model_dump()))}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/jobs/{job_id}/lyria")
+def studio_lyria(job_id: str) -> dict:
+    try:
+        return {"job": studio_result_view(queue_lyria(job_id))}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/jobs/{job_id}/export")
+def studio_export(job_id: str, body: StudioExportBody) -> dict:
+    extra = {k: v for k, v in body.model_dump().items() if v not in (None, "")}
+    try:
+        return {"job": studio_result_view(queue_export(job_id, extra))}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/studio/jobs/{job_id}/bgm/{bgm_id}/audio")
+def studio_bgm_audio(job_id: str, bgm_id: str):
+    snap = db.studio_snapshot(job_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="스튜디오 작업을 찾지 못했습니다.")
+    track = next((t for t in (snap.get("scan") or {}).get("bgm") or [] if t.get("id") == bgm_id), None)
+    if not track:
+        raise HTTPException(status_code=404, detail="고른 배경음악을 찾지 못했습니다.")
+    path = Path(track["path"])
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="배경음악 파일을 찾지 못했습니다.")
+    return FileResponse(path)

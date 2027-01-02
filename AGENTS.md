@@ -1,5 +1,12 @@
 # Smart-Clip — 에이전트 안내
 
+## 포트
+
+- 원본은 `/Users/anyplan/Dev/포트배정.md` 입니다.
+- 이 앱 대역은 **43100–43199** 입니다. 여는 번호: 서버 43100, 화면 43130.
+- 다른 앱 번호를 쓰지 않습니다.
+- 3000·5173·8080·9000처럼 다른 회사 앱이 흔히 쓰는 번호와, 다른 우리 앱 번호는 쓰지 않습니다.
+
 유튜브 재생목록·영상에서 핵심 구간을 골라 NAS에 저장하는 앱입니다.
 작업 폴더: `/Users/anyplan/Dev/Smart-Clip`. GitHub: `anyplan75/Smart-Clip`.
 
@@ -19,7 +26,7 @@ cd backend
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-PYTHONPATH=. uvicorn app.main:app --host 0.0.0.0 --port 8000
+PYTHONPATH=. uvicorn app.main:app --host 0.0.0.0 --port 43100
 
 # 터미널 2
 cd frontend
@@ -27,9 +34,11 @@ npm install
 npm run dev
 ```
 
-화면: `http://127.0.0.1:3000`
+화면: `http://127.0.0.1:43130`. Tailscale에서는 `http://juns-macmini:43130` 또는 맥의 `100.` 주소와 43130.
 
 로그인 뒤 자동 시작: `scripts/install-login-start.sh`. 이미 켜진 서버는 끄지 않습니다.
+
+Final Cut Pro 타임라인 검증용 DTD(새 맥·도커에서 한 번): `scripts/get-fcpxml-dtd.sh` → `data/fcpxml_dtd/`. 없으면 자동편집이 검증에서 실패합니다(시험도 실패).
 
 아이폰·아이패드 앱:
 

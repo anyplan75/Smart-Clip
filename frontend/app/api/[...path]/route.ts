@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 
-const backend = process.env.BACKEND_URL || "http://127.0.0.1:8000";
+const backend = process.env.BACKEND_URL || "http://127.0.0.1:43100";
 
 async function proxy(req: NextRequest, path: string[]) {
   const target = `${backend}/api/${path.join("/")}${req.nextUrl.search}`;

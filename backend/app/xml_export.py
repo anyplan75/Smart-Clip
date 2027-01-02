@@ -6,51 +6,32 @@ from __future__ import annotations
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from .nas_library import to_mac_path
+
 
 def _frames(seconds: float, fps: int = 30) -> int:
     return max(0, int(round(seconds * fps)))
 
 
 def write_fcpxml(path: Path, clips: list[dict], title: str) -> Path:
-    resources = ['<format id="r1" name="FFVideoFormat1080p30" frameDuration="1/30s" width="1920" height="1080"/>']
-    spine = []
-    offset = 0.0
-    for idx, clip in enumerate(clips, start=1):
-        asset_id = f"a{idx}"
-        src = Path(clip["path"]).resolve().as_uri()
-        duration = max(0.1, float(clip["end"]) - float(clip["start"]))
-        resources.append(
-            f'<asset id="{asset_id}" name="{escape(clip["name"])}" src="{escape(src)}" start="0s" duration="{duration:.3f}s" hasVideo="1" hasAudio="1" format="r1"/>'
+    """잘라 저장한 클립을 차례로 놓습니다. 2단계와 같은 방식으로 만들고 Final Cut Pro 규칙(DTD)으로 검증합니다."""
+    from .fcpxml_stage2 import write_stage2_fcpxml
+
+    items = []
+    for clip in clips:
+        length = max(0.1, float(clip["end"]) - float(clip["start"]))
+        items.append(
+            {
+                "path": str(Path(clip["path"]).resolve()),
+                "mac_path": to_mac_path(str(Path(clip["path"]).resolve())),
+                "name": clip["name"],
+                "start": 0.0,
+                "duration": length,
+                "source_duration": length,
+                "reason": f"[점수{clip['score']}] {clip.get('reason') or ''}",
+            }
         )
-        marker = escape(f"[점수{clip['score']}] {clip.get('reason') or ''}")
-        spine.append(
-            f'<asset-clip name="{escape(clip["name"])}" ref="{asset_id}" offset="{offset:.3f}s" duration="{duration:.3f}s" start="0s">'
-            f'<marker start="0s" duration="1/30s" value="{marker}"/>'
-            f"</asset-clip>"
-        )
-        offset += duration
-    xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        "<!DOCTYPE fcpxml>\n"
-        '<fcpxml version="1.9">\n'
-        "  <resources>\n    "
-        + "\n    ".join(resources)
-        + "\n  </resources>\n"
-        "  <library>\n"
-        f'    <event name="{escape(title)}">\n'
-        f'      <project name="{escape(title)}">\n'
-        '        <sequence format="r1" duration="{:.3f}s">\n'.format(offset)
-        + "          <spine>\n            "
-        + "\n            ".join(spine)
-        + "\n          </spine>\n"
-        "        </sequence>\n"
-        "      </project>\n"
-        "    </event>\n"
-        "  </library>\n"
-        "</fcpxml>\n"
-    )
-    path.write_text(xml, encoding="utf-8")
-    return path
+    return write_stage2_fcpxml(path, items, title, fps_label="30")
 
 
 def write_fcp7_xml(path: Path, clips: list[dict], title: str, fps: int = 30) -> Path:

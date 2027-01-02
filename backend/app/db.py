@@ -25,6 +25,8 @@ EDIT_JOBS = '"[Smart-Clip]_edit_jobs"'
 BLUEPRINTS = '"[Smart-Clip]_style_blueprints"'
 PROJECTS = '"[Smart-Clip]_projects"'
 BGM = '"[Smart-Clip]_bgm_candidates"'
+STUDIO = '"[Smart-Clip]_studio_jobs"'
+YOUTUBE_SAVES = '"[Smart-Clip]_youtube_saves"'
 
 
 def _now() -> str:
@@ -150,6 +152,28 @@ def init_db() -> None:
                     selected INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS {STUDIO} (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    source_folder TEXT,
+                    output_dir TEXT,
+                    settings_json TEXT NOT NULL,
+                    scan_json TEXT,
+                    message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS {YOUTUBE_SAVES} (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    urls_json TEXT NOT NULL,
+                    output_dir TEXT,
+                    result_json TEXT,
+                    message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             count = conn.execute(f"SELECT COUNT(*) AS n FROM {PRESETS}").fetchone()["n"]
@@ -169,6 +193,7 @@ def init_db() -> None:
             _ensure_preset_columns(conn)
             _ensure_blueprint_columns(conn)
             _ensure_candidate_columns(conn)
+            _ensure_edit_job_columns(conn)
             conn.commit()
         finally:
             conn.close()
@@ -180,6 +205,12 @@ def _ensure_preset_columns(conn: sqlite3.Connection) -> None:
         if column == "criteria" or column in existing:
             continue
         conn.execute(f"ALTER TABLE {PRESETS} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+
+
+def _ensure_edit_job_columns(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({EDIT_JOBS})")}
+    if "steps_json" not in existing:
+        conn.execute(f"ALTER TABLE {EDIT_JOBS} ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'")
 
 
 def _ensure_blueprint_columns(conn: sqlite3.Connection) -> None:
@@ -259,7 +290,8 @@ def job_counts(job_id: str) -> dict[str, int]:
     done = sum(1 for item in videos if item.get("status") in {"analyzed", "saved"})
     failed = sum(1 for item in videos if item.get("status") in {"failed", "cancelled"})
     waiting = sum(1 for item in videos if item.get("status") in {"queued", "retry", "running"})
-    return {"video_count": total, "done_count": done, "failed_count": failed, "waiting_count": waiting}
+    skipped = sum(1 for item in videos if item.get("status") == "skipped")
+    return {"video_count": total, "done_count": done, "failed_count": failed, "waiting_count": waiting, "skipped_count": skipped}
 
 
 def job_summary(job_id: str) -> dict[str, Any] | None:
@@ -580,7 +612,8 @@ def job_snapshot(job_id: str) -> dict[str, Any] | None:
         item["message_short"] = short_error(item.get("message"))
     job["errors"] = errors
     job["progress"] = latest_progress(job_id)
-    job["excluded_count"] = int((job["settings"] or {}).get("excluded_count") or 0)
+    skipped = sum(1 for video in videos if video.get("status") == "skipped")
+    job["excluded_count"] = int((job["settings"] or {}).get("excluded_count") or 0) + skipped
     return job
 
 
@@ -781,8 +814,205 @@ def edit_snapshot(job_id: str) -> dict[str, Any] | None:
     if not job:
         return None
     job["settings"] = json.loads(job.pop("settings_json") or "{}")
-    job["scan"] = json.loads(job.pop("scan_json") or "{}")
+    scan = json.loads(job.pop("scan_json") or "{}")
+    # 화면이 1~2초마다 다시 받으므로, 수백·수천 개인 파일 목록은 빼고 개수만 보냅니다.
+    job["scan"] = {k: v for k, v in scan.items() if k not in SNAPSHOT_HEAVY_SCAN_KEYS}
+    job["steps"] = json.loads(job.pop("steps_json", None) or "[]")
     job["errors"] = list_errors(job_id)
     job["progress"] = latest_progress(job_id)
     job["bgm"] = list_bgm(job_id)
     return job
+
+
+SNAPSHOT_HEAVY_SCAN_KEYS = {"videos", "photos", "extract_videos", "clips_meta", "fcpxml_spec"}
+
+
+def latest_edit_job() -> dict[str, Any] | None:
+    jobs = list_edit_jobs(1)
+    return edit_snapshot(jobs[0]["id"]) if jobs else None
+
+
+def stop_edit_job(job_id: str, message: str, status: str = "cancelled") -> bool:
+    """자동편집을 멈춘 상태로 남깁니다. 이미 만든 파일은 건드리지 않습니다."""
+    job = get_edit_job(job_id)
+    if not job or job["status"] not in {"queued", "working"}:
+        return False
+    steps = json.loads(job.get("steps_json") or "[]")
+    for step in steps:
+        if step.get("status") == "running":
+            step["status"] = "failed"
+            step["detail"] = message
+    update_edit_job(job_id, status=status, message=message, steps_json=json.dumps(steps, ensure_ascii=False))
+    add_error(message, job_id)
+    # 멈춘 자리의 진행률을 그대로 두어, 화면 막대가 다 끝난 것처럼 보이지 않게 합니다.
+    last = latest_progress(job_id) or {}
+    add_progress(job_id, None, status, int(last.get("percent") or 0), message)
+    return True
+
+
+def mark_interrupted_edit_jobs(message: str) -> int:
+    """서버가 꺼질 때 돌던 자동편집은 이어서 돌 수 없으므로, 화면에 멈춘 이유를 남깁니다."""
+    stuck = [j for j in list_edit_jobs(200) if j["status"] == "working"]
+    return sum(1 for job in stuck if stop_edit_job(job["id"], message, status="failed"))
+
+
+def create_studio_job(settings_obj: dict[str, Any], source_folder: str = "") -> str:
+    job_id = str(uuid.uuid4())
+    now = _now()
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"""INSERT INTO {STUDIO}
+                    (id, status, source_folder, output_dir, settings_json, scan_json, message, created_at, updated_at)
+                    VALUES (?, 'queued', ?, NULL, ?, '{{}}', '1차 선별 대기열에 넣었습니다.', ?, ?)""",
+                (job_id, source_folder, json.dumps(settings_obj, ensure_ascii=False), now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    add_progress(job_id, None, "queued", 0, "1차 선별 대기열에 넣었습니다.")
+    return job_id
+
+
+def update_studio_job(job_id: str, **fields: Any) -> None:
+    if not fields:
+        return
+    fields["updated_at"] = _now()
+    keys = ", ".join(f"{k}=?" for k in fields)
+    values = list(fields.values()) + [job_id]
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {STUDIO} SET {keys} WHERE id=?", values)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_studio_job(job_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            row = conn.execute(f"SELECT * FROM {STUDIO} WHERE id=?", (job_id,)).fetchone()
+            return _row(row)
+        finally:
+            conn.close()
+
+
+def list_studio_jobs(limit: int = 20) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(f"SELECT * FROM {STUDIO} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def studio_snapshot(job_id: str) -> dict[str, Any] | None:
+    job = get_studio_job(job_id)
+    if not job:
+        return None
+    job["settings"] = json.loads(job.pop("settings_json") or "{}")
+    job["scan"] = json.loads(job.pop("scan_json") or "{}")
+    job["errors"] = list_errors(job_id)
+    job["progress"] = latest_progress(job_id)
+    job["percent"] = int((job.get("progress") or {}).get("percent") or 0)
+    return job
+
+
+def latest_studio_job() -> dict[str, Any] | None:
+    jobs = list_studio_jobs(1)
+    return studio_snapshot(jobs[0]["id"]) if jobs else None
+
+
+def create_youtube_save(kind: str, urls: list[str]) -> str:
+    job_id = str(uuid.uuid4())
+    now = _now()
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(
+                f"""INSERT INTO {YOUTUBE_SAVES}
+                    (id, status, kind, urls_json, output_dir, result_json, message, created_at, updated_at)
+                    VALUES (?, 'queued', ?, ?, NULL, '{{}}', '유튜브 저장 대기열에 넣었습니다.', ?, ?)""",
+                (job_id, kind, json.dumps(urls, ensure_ascii=False), now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    add_progress(job_id, None, "queued", 0, "유튜브 저장 대기열에 넣었습니다.")
+    return job_id
+
+
+def update_youtube_save(job_id: str, **fields: Any) -> None:
+    if not fields:
+        return
+    fields["updated_at"] = _now()
+    keys = ", ".join(f"{k}=?" for k in fields)
+    values = list(fields.values()) + [job_id]
+    with _lock:
+        conn = connect()
+        try:
+            conn.execute(f"UPDATE {YOUTUBE_SAVES} SET {keys} WHERE id=?", values)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_youtube_save(job_id: str) -> dict[str, Any] | None:
+    with _lock:
+        conn = connect()
+        try:
+            row = conn.execute(f"SELECT * FROM {YOUTUBE_SAVES} WHERE id=?", (job_id,)).fetchone()
+            return _row(row)
+        finally:
+            conn.close()
+
+
+def list_youtube_saves(limit: int = 20) -> list[dict[str, Any]]:
+    with _lock:
+        conn = connect()
+        try:
+            rows = conn.execute(f"SELECT * FROM {YOUTUBE_SAVES} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def youtube_save_snapshot(job_id: str) -> dict[str, Any] | None:
+    job = get_youtube_save(job_id)
+    if not job:
+        return None
+    job["urls"] = json.loads(job.pop("urls_json") or "[]")
+    job["result"] = json.loads(job.pop("result_json") or "{}")
+    job["errors"] = list_errors(job_id)
+    job["progress"] = latest_progress(job_id)
+    job["percent"] = int((job.get("progress") or {}).get("percent") or 0)
+    return job
+
+
+def latest_youtube_save() -> dict[str, Any] | None:
+    jobs = list_youtube_saves(1)
+    return youtube_save_snapshot(jobs[0]["id"]) if jobs else None
+
+
+def mark_interrupted_youtube_saves(message: str) -> int:
+    stuck = [j for j in list_youtube_saves(50) if j["status"] in {"queued", "working"}]
+    count = 0
+    for job in stuck:
+        update_youtube_save(job["id"], status="failed", message=message)
+        add_error(message, job["id"])
+        count += 1
+    return count
+
+
+def mark_interrupted_studio_jobs(message: str) -> int:
+    stuck = [j for j in list_studio_jobs(50) if j["status"] in {"queued", "selecting", "export_queued", "exporting", "lyria_queued", "lyria_generating"}]
+    count = 0
+    for job in stuck:
+        update_studio_job(job["id"], status="failed", message=message)
+        add_error(message, job["id"])
+        count += 1
+    return count
