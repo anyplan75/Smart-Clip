@@ -7,6 +7,7 @@ import json
 import shutil
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from . import db
@@ -562,7 +563,25 @@ def studio_result_view(snap: dict | None) -> dict | None:
     if not snap:
         return snap
     scan = snap.get("scan") or {}
-    cards = [enrich_card(card) for card in (scan.get("cards") or [])]
+    report = scan.get("report") or {}
+    meta_list = scan.get("clips_meta") or (report.get("scan") or {}).get("clips_meta") or report.get("clips_meta") or []
+    meta_by_name = {}
+    if isinstance(meta_list, list):
+        for item in meta_list:
+            if not isinstance(item, dict):
+                continue
+            name = Path(str(item.get("path") or "")).name
+            if name:
+                meta_by_name[name] = item
+                meta_by_name[unicodedata.normalize("NFC", name)] = item
+    cards = []
+    for card in scan.get("cards") or []:
+        item = dict(card)
+        name = Path(str(item.get("path") or item.get("title") or "")).name
+        meta = meta_by_name.get(name) or meta_by_name.get(unicodedata.normalize("NFC", name))
+        if meta:
+            item["_clip_meta"] = meta
+        cards.append(enrich_card(item))
     scan["cards"] = cards
     snap["scan"] = scan
     active = active_cards(cards)

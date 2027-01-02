@@ -465,6 +465,93 @@ def scene_title(card: dict) -> str:
     return ""
 
 
+GENERIC_REASONS = {
+    "클립 기반 자동 선정",
+    "미지정",
+    "선명하고 흔들림이 적은 장면",
+    "흐림·중복을 빼고 고른 사진",
+    "밝기·흔들림·겹침을 보고 고른 장면",
+}
+_PHOTO_REASON_CACHE: dict[str, str] = {}
+SCORE_IN_NAME = re.compile(r"\[점수(\d+)\]")
+
+
+def _clip_meta_for(card: dict) -> dict | None:
+    meta = card.get("_clip_meta")
+    return meta if isinstance(meta, dict) else None
+
+
+def _photo_measured_reason(path_text: str) -> str:
+    """사진을 다시 읽어 선명도·밝기로 실제 이유를 적습니다. 실패하면 빈 값입니다."""
+    if not path_text:
+        return ""
+    cached = _PHOTO_REASON_CACHE.get(path_text)
+    if cached is not None:
+        return cached
+    reason = ""
+    try:
+        from .photo_pick import measure
+
+        info = measure(path_text)
+        if info.readable:
+            reason = f"선명도 {int(round(info.sharpness))} · 밝기 {int(round(info.brightness))}"
+    except Exception:  # noqa: BLE001
+        reason = ""
+    _PHOTO_REASON_CACHE[path_text] = reason
+    return reason
+
+
+def display_reason(card: dict) -> str:
+    """카드마다 같은 문장 대신, 저장된 실제 이유만 보여 줍니다."""
+    stored = str(card.get("reason") or "").strip()
+    if stored and stored not in GENERIC_REASONS:
+        return stored[:70]
+    meta = _clip_meta_for(card)
+    if meta:
+        text = str(meta.get("reason") or "").strip()
+        score = meta.get("score")
+        role = str(meta.get("role") or "").strip()
+        head = ""
+        if score not in (None, ""):
+            try:
+                head = f"1단계 점수 {int(score)}"
+            except (TypeError, ValueError):
+                head = ""
+        if role:
+            head = f"{head} · {role}".strip(" ·")
+        if text:
+            short = text[:48] + ("…" if len(text) > 48 else "")
+            return f"{head} — {short}" if head else short
+        if head:
+            return head
+    name = str(card.get("filename") or card.get("title") or Path(str(card.get("path") or "")).name)
+    found = SCORE_IN_NAME.search(_nfc(name))
+    if found:
+        return f"1단계 점수 {found.group(1)}"
+    kind = str(card.get("kind") or "")
+    if kind == "photo" or card.get("photo"):
+        measured = _photo_measured_reason(str(card.get("path") or card.get("photo") or ""))
+        if measured:
+            folder = _folder_scene(str(card.get("path") or ""))
+            return f"{folder} · {measured}" if folder else measured
+        folder = _folder_scene(str(card.get("path") or ""))
+        return f"{folder}에서 고른 사진" if folder else ""
+    score = card.get("score")
+    start = card.get("start")
+    parts = []
+    try:
+        if score not in (None, ""):
+            parts.append(f"화면 점수 {int(score)}")
+    except (TypeError, ValueError):
+        pass
+    try:
+        if start not in (None, ""):
+            parts.append(f"{int(float(start))}초 장면")
+    except (TypeError, ValueError):
+        pass
+    return " · ".join(parts)
+
+
 def enrich_card(card: dict) -> dict:
     """화면에 보여 줄 실제 값만 붙입니다. 없는 숫자는 만들지 않습니다."""
     item = dict(card)
@@ -477,10 +564,8 @@ def enrich_card(card: dict) -> dict:
     elif item.get("title"):
         filename = str(item.get("title"))
     item["filename"] = filename
-    reason = str(item.get("reason") or "").strip()
-    if reason in {"클립 기반 자동 선정", "미지정"}:
-        reason = ""
-    item["reason"] = reason
+    item["reason"] = display_reason(item)
+    item.pop("_clip_meta", None)
     energy = item.get("energy")
     if energy in (None, "", "미지정", "5/10"):
         item["energy"] = None

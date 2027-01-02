@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from app.config import settings
-from app.media_preview import display_shot, make_thumbnail, resolve_allowed_media, scene_title
+from app.media_preview import display_reason, display_shot, make_thumbnail, resolve_allowed_media, scene_title
 
 
 def test_reject_path_outside_nas_and_work(tmp_path: Path):
@@ -75,3 +75,36 @@ def test_shot_and_title_do_not_invent_dummy_values():
     )
     assert "그 때에 비로소" in sermon
     assert "전경" not in sermon
+    extract_reason = display_reason(
+        {
+            "reason": "선명하고 흔들림이 적은 장면",
+            "kind": "nas_video",
+            "score": 63,
+            "start": 86.3,
+            "filename": "004_04_[점수85]_예배.mp4",
+            "_clip_meta": {"score": 85, "role": "전개", "reason": "회중들이 서로를 축복하며 찬양하는 차분하고 따뜻한 감동의 순간"},
+        }
+    )
+    assert "1단계 점수 85" in extract_reason
+    assert "회중들이 서로를 축복" in extract_reason
+    footage_reason = display_reason(
+        {
+            "reason": "선명하고 흔들림이 적은 장면",
+            "kind": "nas_video",
+            "score": 63,
+            "start": 165.27,
+            "filename": "KakaoTalk_20260509_150804319.mp4",
+        }
+    )
+    assert "선명하고 흔들림이 적은 장면" not in footage_reason
+    assert "화면 점수 63" in footage_reason
+    photo_reason = display_reason(
+        {
+            "reason": "흐림·중복을 빼고 고른 사진",
+            "kind": "photo",
+            "score": 70,
+            "path": "/Volumes/video/Smart Clip/서귀포제일교회/촬영사진/교회 전경/KakaoTalk_20251230_125247271.png",
+        }
+    )
+    assert "흐림·중복을 빼고 고른 사진" not in photo_reason
+    assert photo_reason
